@@ -1,1 +1,117 @@
+# Best-effort workflow to cross-build a custom Wine explorer.exe (PE-only,
+# via mingw-w64) using the files under overlay/programs/explorer/.
+#
+# IMPORTANT, read before using:
+# - I (Claude) have NOT run this. I have no network access or Wine build
+#   toolchain in my own sandbox, so this could not be tested end to end.
+#   It is a reasoned best effort based on how modern Wine (9.x+) WoW64/PE
+#   cross-builds work, not a copy of a verified working pipeline.
+# - If you already have a working build-explorer.yml in this repo, DO NOT
+#   replace it with this blind. Keep yours, and just add the "Upload build
+#   log" step at the bottom to it instead.
+# - If this fails, the failure log (uploaded as an artifact below) is
+#   exactly what I need to fix the real problem instead of guessing again.
+#
+# What it does: installs a host compiler + mingw-w64 cross compilers,
+# clones Wine 10.10 from WineHQ, copies every file from
+# overlay/programs/explorer/ over the matching files in the cloned source,
+# configures a PE-only (--with-mingw) 32+64-bit build, builds it, and
+# uploads both the full build log and the resulting explorer.exe files.
 
+name: Build custom explorer.exe
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'overlay/**'
+      - '.github/workflows/build-explorer.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout this repo (your overlay files)
+        uses: actions/checkout@v4
+        with:
+          path: overlay-repo
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential flex bison gettext perl \
+            gcc-mingw-w64 g++-mingw-w64 mingw-w64-tools \
+            git
+
+      - name: Clone Wine 10.10 source
+        run: |
+          git clone --depth 1 --branch wine-10.10 \
+            https://gitlab.winehq.org/wine/wine.git wine-src
+
+      - name: Apply your overlay onto programs/explorer
+        run: |
+          set -e
+          SRC=overlay-repo/overlay/programs/explorer
+          DST=wine-src/programs/explorer
+          echo "Files being overlaid:"
+          ls -la "$SRC"
+          cp -v "$SRC"/* "$DST"/
+
+      - name: Configure (PE-only, 32+64-bit, via mingw-w64)
+        working-directory: wine-src
+        run: |
+          set -o pipefail
+          mkdir build-pe
+          cd build-pe
+          # --without-x / --without-wayland / --without-freetype: we only
+          # want the cross-compiled Windows PE explorer.exe (via
+          # --with-mingw), not Wine's own Linux host/graphics/font side, so
+          # none of these Linux dev packages are needed on the runner.
+          # configure treats each of these as a hard error unless you
+          # explicitly opt out — expect that more of the same pattern may
+          # show up (one dependency discovered per configure run) until
+          # it gets past every hard-required optional check.
+          ../configure \
+            --enable-archs=i386,x86_64 \
+            --with-mingw \
+            --disable-tests \
+            --without-x \
+            --without-wayland \
+            --without-freetype \
+            2>&1 | tee ../../configure.log
+
+      - name: Build
+        working-directory: wine-src/build-pe
+        run: |
+          set -o pipefail
+          make 2>&1 | tee ../../build.log
+
+      # Runs whether the steps above succeeded or failed, so you always
+      # get something to look at / send back.
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            configure.log
+            build.log
+          if-no-files-found: warn
+
+      - name: Collect the built explorer.exe files
+        if: success()
+        run: |
+          set -e
+          mkdir -p dist
+          cp -v wine-src/build-pe/programs/explorer/i386-windows/explorer.exe dist/explorer_i386.exe
+          cp -v wine-src/build-pe/programs/explorer/x86_64-windows/explorer.exe dist/explorer_x86_64.exe
+          ls -la dist
+
+      - name: Upload explorer.exe
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: explorer-exe
+          path: dist/*
+          if-no-files-found: error
