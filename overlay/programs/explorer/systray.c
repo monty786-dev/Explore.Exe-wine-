@@ -105,6 +105,16 @@ struct taskbar_button
 
 static struct list taskbar_buttons = LIST_INIT( taskbar_buttons );
 
+/* tracks exactly which windows "Show Desktop" minimized, so a second click
+ * restores only those, not anything the user had already minimized */
+struct minimized_window
+{
+    struct list entry;
+    HWND hwnd;
+};
+static struct list desktop_minimized_list = LIST_INIT( desktop_minimized_list );
+static BOOL desktop_shown;
+
 static HWND tray_window;
 
 static unsigned int nb_displayed;
@@ -132,6 +142,17 @@ static BOOL taskbar_autohidden;       /* currently collapsed to the reveal strip
 static BOOL height_dragging;          /* user is dragging the top edge to resize */
 static int  height_drag_start_y;
 static int  height_drag_start_height;
+static int  autohide_delay_setting;   /* seconds, 0-5, before auto-hiding */
+static int  outside_ticks;            /* consecutive poll ticks with cursor outside */
+
+static BOOL     always_on_top_setting = TRUE;
+static BOOL     icon_only_setting;
+static int      taskbar_opacity_setting = 255;          /* 0-255 */
+static COLORREF taskbar_color_setting;                  /* set to WIN10_TASKBAR_BG below */
+static int      accent_thickness_setting = 3;           /* px */
+static int      accent_color_mode_setting;              /* 0=default,1=fixed,2=per-app */
+static COLORREF accent_color_setting;                   /* set to WIN10_ACCENT_COLOR below */
+static WCHAR    start_icon_path_setting[MAX_PATH];       /* empty = built-in default icon */
 
 #define TASKBAR_MIN_HEIGHT   24
 #define TASKBAR_MAX_HEIGHT   96
@@ -167,6 +188,8 @@ static BOOL delete_icon( struct icon *icon );
 
 static void load_taskbar_settings(void);
 static void save_taskbar_settings(void);
+extern HICON create_default_start_icon(void);
+static void reload_start_icon(void);
 static void get_reveal_rect( RECT *rect );
 static void collapse_taskbar(void);
 static void expand_taskbar(void);
@@ -1025,28 +1048,41 @@ static void draw_app_button_content( HDC hdc, const RECT *rect, HWND hwnd )
 {
     static const int icon_size = 16;
     HICON icon;
-    WCHAR title[256];
-    RECT text_rect = *rect;
-    HFONT old_font;
-    int x = rect->left + 6;
-    int y = (rect->top + rect->bottom - icon_size) / 2;
+    int x, y;
 
     icon = (HICON)SendMessageW( hwnd, WM_GETICON, ICON_SMALL2, 0 );
     if (!icon) icon = (HICON)SendMessageW( hwnd, WM_GETICON, ICON_SMALL, 0 );
     if (!icon) icon = (HICON)GetClassLongPtrW( hwnd, GCLP_HICONSM );
+
+    if (icon_only_setting)
+    {
+        x = (rect->left + rect->right - icon_size) / 2;
+        y = (rect->top + rect->bottom - icon_size) / 2;
+        if (icon) DrawIconEx( hdc, x, y, icon, icon_size, icon_size, 0, 0, DI_NORMAL );
+        return;
+    }
+
+    x = rect->left + 6;
+    y = (rect->top + rect->bottom - icon_size) / 2;
     if (icon) DrawIconEx( hdc, x, y, icon, icon_size, icon_size, 0, 0, DI_NORMAL );
 
-    if (!GetWindowTextW( hwnd, title, ARRAY_SIZE(title) )) title[0] = 0;
+    {
+        WCHAR title[256];
+        RECT text_rect = *rect;
+        HFONT old_font;
 
-    text_rect.left = x + icon_size + 6;
-    text_rect.right -= 4;
+        if (!GetWindowTextW( hwnd, title, ARRAY_SIZE(title) )) title[0] = 0;
 
-    old_font = SelectObject( hdc, GetStockObject( DEFAULT_GUI_FONT ));
-    SetBkMode( hdc, TRANSPARENT );
-    SetTextColor( hdc, WIN10_TEXT_COLOR );
-    DrawTextW( hdc, title, -1, &text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
-               DT_END_ELLIPSIS | DT_NOPREFIX );
-    SelectObject( hdc, old_font );
+        text_rect.left = x + icon_size + 6;
+        text_rect.right -= 4;
+
+        old_font = SelectObject( hdc, GetStockObject( DEFAULT_GUI_FONT ));
+        SetBkMode( hdc, TRANSPARENT );
+        SetTextColor( hdc, WIN10_TEXT_COLOR );
+        DrawTextW( hdc, title, -1, &text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                   DT_END_ELLIPSIS | DT_NOPREFIX );
+        SelectObject( hdc, old_font );
+    }
 }
 
 /* draws the Start button's icon, centered, with no text, matching the
@@ -1058,6 +1094,30 @@ static void draw_start_button_content( HDC hdc, const RECT *rect )
     int y = (rect->top + rect->bottom - icon_size) / 2;
 
     if (start_icon) DrawIconEx( hdc, x, y, start_icon, icon_size, icon_size, 0, 0, DI_NORMAL );
+}
+
+/* a small fixed palette, indexed by the window handle, so each running
+ * app's indicator color is stable across repaints without needing to
+ * analyze its icon's pixels */
+static COLORREF random_color_for_hwnd( HWND hwnd )
+{
+    static const COLORREF palette[] =
+    {
+        RGB(0,120,215), RGB(232,17,35), RGB(16,124,16), RGB(255,140,0),
+        RGB(136,23,152), RGB(0,153,188), RGB(194,57,52), RGB(118,118,118)
+    };
+    UINT idx = (UINT)(((UINT_PTR)hwnd) / 4) % ARRAY_SIZE(palette);
+    return palette[idx];
+}
+
+static COLORREF get_accent_color( HWND hwnd )
+{
+    switch (accent_color_mode_setting)
+    {
+    case 1: return accent_color_setting;
+    case 2: return random_color_for_hwnd( hwnd );
+    default: return WIN10_ACCENT_COLOR;
+    }
 }
 
 static void paint_taskbar_button( const DRAWITEMSTRUCT *dis )
@@ -1075,7 +1135,7 @@ static void paint_taskbar_button( const DRAWITEMSTRUCT *dis )
     else if (win->hwnd && win->active)
         bg_color = WIN10_BUTTON_ACTIVE_BG;
     else
-        bg_color = WIN10_TASKBAR_BG;
+        bg_color = taskbar_color_setting;
 
     brush = CreateSolidBrush( bg_color );
     FillRect( dis->hDC, &rect, brush );
@@ -1088,8 +1148,8 @@ static void paint_taskbar_button( const DRAWITEMSTRUCT *dis )
             /* accent-colored "running/active" indicator along the bottom
              * edge, matching the native Windows 10 taskbar */
             RECT accent = rect;
-            accent.top = rect.bottom - 3;
-            brush = CreateSolidBrush( WIN10_ACCENT_COLOR );
+            accent.top = rect.bottom - accent_thickness_setting;
+            brush = CreateSolidBrush( get_accent_color( win->hwnd ));
             FillRect( dis->hDC, &accent, brush );
             DeleteObject( brush );
         }
@@ -1172,6 +1232,97 @@ static void show_taskbar_contextmenu( HWND button, LPARAM lparam )
 
 /* read taskbar height / auto-hide / reveal-strip settings from the registry,
  * falling back to the built-in defaults if they are missing */
+/* draws a simple 3x3 grid of white squares on a transparent background,
+ * used as the default Start button icon (no icon file shipped, so this is
+ * built at runtime instead) */
+HICON create_default_start_icon(void)
+{
+    const int SZ = 32, SQ = 7, GAP = 3, MARGIN = 3;
+    HDC screen_dc, color_dc, mask_dc;
+    HBITMAP color_bmp, mask_bmp, old_color_bmp, old_mask_bmp;
+    HBRUSH white_brush, black_brush;
+    RECT full = { 0, 0, SZ, SZ };
+    ICONINFO ii;
+    HICON icon;
+    int i;
+
+    screen_dc = GetDC( NULL );
+    color_dc = CreateCompatibleDC( screen_dc );
+    mask_dc = CreateCompatibleDC( screen_dc );
+
+    color_bmp = CreateCompatibleBitmap( screen_dc, SZ, SZ );
+    mask_bmp = CreateBitmap( SZ, SZ, 1, 1, NULL );
+
+    old_color_bmp = (HBITMAP)SelectObject( color_dc, color_bmp );
+    old_mask_bmp = (HBITMAP)SelectObject( mask_dc, mask_bmp );
+
+    white_brush = (HBRUSH)GetStockObject( WHITE_BRUSH );
+    black_brush = (HBRUSH)GetStockObject( BLACK_BRUSH );
+
+    /* mask: white(1) = transparent everywhere by default */
+    FillRect( mask_dc, &full, white_brush );
+    FillRect( color_dc, &full, black_brush );
+
+    for (i = 0; i < 9; i++)
+    {
+        int row = i / 3, col = i % 3;
+        int x = MARGIN + col * (SQ + GAP);
+        int y = MARGIN + row * (SQ + GAP);
+        RECT r = { x, y, x + SQ, y + SQ };
+
+        FillRect( mask_dc, &r, black_brush );   /* 0 = opaque */
+        FillRect( color_dc, &r, white_brush );  /* visible square */
+    }
+
+    SelectObject( color_dc, old_color_bmp );
+    SelectObject( mask_dc, old_mask_bmp );
+    DeleteDC( color_dc );
+    DeleteDC( mask_dc );
+    ReleaseDC( NULL, screen_dc );
+
+    ii.fIcon = TRUE;
+    ii.xHotspot = 0;
+    ii.yHotspot = 0;
+    ii.hbmMask = mask_bmp;
+    ii.hbmColor = color_bmp;
+
+    icon = CreateIconIndirect( &ii );
+
+    DeleteObject( color_bmp );
+    DeleteObject( mask_bmp );
+
+    return icon;
+}
+
+/* (re)loads the Start button icon: the user's chosen .ico file if one is
+ * set and still loads successfully, otherwise the built-in default */
+static void reload_start_icon(void)
+{
+    HICON new_icon = NULL;
+    HICON old_icon = start_icon;
+
+    if (start_icon_path_setting[0])
+    {
+        new_icon = (HICON)LoadImageW( NULL, start_icon_path_setting, IMAGE_ICON, 0, 0,
+                                       LR_LOADFROMFILE | LR_DEFAULTSIZE );
+        if (!new_icon)
+            WARN( "failed to load custom start icon %s, using default\n",
+                  debugstr_w( start_icon_path_setting ));
+    }
+
+    if (!new_icon) new_icon = create_default_start_icon();
+    if (!new_icon)
+    {
+        ERR( "failed to create even the default start icon\n" );
+        return;
+    }
+
+    start_icon = new_icon;
+    if (old_icon) DestroyIcon( old_icon );
+
+    if (tray_window) InvalidateRect( tray_window, NULL, TRUE );
+}
+
 static void load_taskbar_settings(void)
 {
     HKEY hkey;
@@ -1181,6 +1332,15 @@ static void load_taskbar_settings(void)
     autohide_enabled = FALSE;
     reveal_width_setting = 2;
     reveal_align_setting = 0;
+    autohide_delay_setting = 0;
+    always_on_top_setting = TRUE;
+    icon_only_setting = FALSE;
+    taskbar_opacity_setting = 255;
+    taskbar_color_setting = WIN10_TASKBAR_BG;
+    accent_thickness_setting = 3;
+    accent_color_mode_setting = 0;
+    accent_color_setting = WIN10_ACCENT_COLOR;
+    start_icon_path_setting[0] = 0;
 
     if (RegOpenKeyW( HKEY_CURRENT_USER, L"Software\\Wine\\Explorer\\Taskbar", &hkey ))
         return;
@@ -1200,6 +1360,43 @@ static void load_taskbar_settings(void)
     size = sizeof(value);
     if (!RegQueryValueExW( hkey, L"RevealAlign", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
         reveal_align_setting = max( 0, min( 2, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"AutoHideDelay", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        autohide_delay_setting = max( 0, min( 5, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"AlwaysOnTop", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        always_on_top_setting = value != 0;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"IconOnly", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        icon_only_setting = value != 0;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"Opacity", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        taskbar_opacity_setting = max( 20, min( 255, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"TaskbarColor", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        taskbar_color_setting = (COLORREF)value;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"AccentThickness", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        accent_thickness_setting = max( 1, min( 6, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"AccentColorMode", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        accent_color_mode_setting = max( 0, min( 2, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"AccentColor", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        accent_color_setting = (COLORREF)value;
+
+    size = sizeof(start_icon_path_setting);
+    if (RegQueryValueExW( hkey, L"StartIconPath", NULL, &type, (LPBYTE)start_icon_path_setting, &size ) ||
+        type != REG_SZ)
+        start_icon_path_setting[0] = 0;
 
     RegCloseKey( hkey );
 }
@@ -1225,6 +1422,24 @@ static void save_taskbar_settings(void)
     RegSetValueExW( hkey, L"RevealWidth", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
     value = reveal_align_setting;
     RegSetValueExW( hkey, L"RevealAlign", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = autohide_delay_setting;
+    RegSetValueExW( hkey, L"AutoHideDelay", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = always_on_top_setting ? 1 : 0;
+    RegSetValueExW( hkey, L"AlwaysOnTop", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = icon_only_setting ? 1 : 0;
+    RegSetValueExW( hkey, L"IconOnly", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = taskbar_opacity_setting;
+    RegSetValueExW( hkey, L"Opacity", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = taskbar_color_setting;
+    RegSetValueExW( hkey, L"TaskbarColor", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = accent_thickness_setting;
+    RegSetValueExW( hkey, L"AccentThickness", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = accent_color_mode_setting;
+    RegSetValueExW( hkey, L"AccentColorMode", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = accent_color_setting;
+    RegSetValueExW( hkey, L"AccentColor", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    RegSetValueExW( hkey, L"StartIconPath", 0, REG_SZ, (BYTE *)start_icon_path_setting,
+                    (lstrlenW( start_icon_path_setting ) + 1) * sizeof(WCHAR) );
 
     RegCloseKey( hkey );
 }
@@ -1282,11 +1497,25 @@ static void CALLBACK autohide_poll( HWND hwnd, UINT msg, UINT_PTR id, DWORD time
     POINT pt;
     RECT taskbar_rect;
 
-    if (!autohide_enabled || !enable_taskbar)
+    if (!enable_taskbar)
     {
         KillTimer( tray_window, AUTOHIDE_POLL_TIMER );
         return;
     }
+
+    if (!autohide_enabled && !always_on_top_setting)
+    {
+        KillTimer( tray_window, AUTOHIDE_POLL_TIMER );
+        return;
+    }
+
+    /* fullscreen/exclusive-mode apps can grab the topmost spot for
+     * themselves; periodically take it back if the user asked for it */
+    if (always_on_top_setting)
+        SetWindowPos( tray_window, HWND_TOPMOST, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+
+    if (!autohide_enabled) return;
 
     GetCursorPos( &pt );
 
@@ -1294,54 +1523,138 @@ static void CALLBACK autohide_poll( HWND hwnd, UINT msg, UINT_PTR id, DWORD time
     {
         RECT reveal;
         get_reveal_rect( &reveal );
-        if (PtInRect( &reveal, pt )) expand_taskbar();
+        if (PtInRect( &reveal, pt ))
+        {
+            expand_taskbar();
+            outside_ticks = 0;
+        }
     }
     else if (!height_dragging)
     {
         GetWindowRect( tray_window, &taskbar_rect );
-        if (!PtInRect( &taskbar_rect, pt )) collapse_taskbar();
+        if (!PtInRect( &taskbar_rect, pt ))
+        {
+            outside_ticks++;
+            if (outside_ticks * AUTOHIDE_POLL_MS >= autohide_delay_setting * 1000)
+                collapse_taskbar();
+        }
+        else outside_ticks = 0;
     }
 }
 
-/* called whenever auto-hide is turned on/off from the settings dialog */
+/* called whenever auto-hide / always-on-top are changed from the settings
+ * dialog, and once at startup */
 static void update_autohide_state(void)
 {
     if (!enable_taskbar) return;
 
-    if (autohide_enabled)
+    outside_ticks = 0;
+
+    if (autohide_enabled || always_on_top_setting)
     {
         SetTimer( tray_window, AUTOHIDE_POLL_TIMER, AUTOHIDE_POLL_MS, autohide_poll );
     }
     else
     {
         KillTimer( tray_window, AUTOHIDE_POLL_TIMER );
-        if (taskbar_autohidden) expand_taskbar();
     }
+
+    if (!autohide_enabled && taskbar_autohidden) expand_taskbar();
 }
 
 /* read-only accessor used by the settings dialog (settingswnd.c) */
-void get_taskbar_settings( int *height, BOOL *autohide, int *reveal_width, int *reveal_align )
+void get_taskbar_settings( struct taskbar_settings *s )
 {
-    *height = taskbar_height_setting ? taskbar_height_setting : tray_height;
-    *autohide = autohide_enabled;
-    *reveal_width = reveal_width_setting;
-    *reveal_align = reveal_align_setting;
+    s->height = taskbar_height_setting ? taskbar_height_setting : tray_height;
+    s->autohide = autohide_enabled;
+    s->reveal_width = reveal_width_setting;
+    s->reveal_align = reveal_align_setting;
+    s->autohide_delay = autohide_delay_setting;
+    s->always_on_top = always_on_top_setting;
+    s->icon_only = icon_only_setting;
+    s->opacity = taskbar_opacity_setting;
+    s->taskbar_color = taskbar_color_setting;
+    s->accent_thickness = accent_thickness_setting;
+    s->accent_color_mode = accent_color_mode_setting;
+    s->accent_color = accent_color_setting;
+    lstrcpynW( s->start_icon_path, start_icon_path_setting, ARRAY_SIZE(s->start_icon_path) );
 }
 
 /* called by the settings dialog (settingswnd.c) when the user hits OK/Apply */
-void apply_taskbar_settings( int height, BOOL autohide, int reveal_width, int reveal_align )
+void apply_taskbar_settings( const struct taskbar_settings *s )
 {
-    taskbar_height_setting = max( TASKBAR_MIN_HEIGHT, min( TASKBAR_MAX_HEIGHT, height ));
-    autohide_enabled = autohide;
-    reveal_width_setting = max( 1, min( 10, reveal_width ));
-    reveal_align_setting = max( 0, min( 2, reveal_align ));
+    BOOL icon_changed = lstrcmpW( start_icon_path_setting, s->start_icon_path ) != 0;
+
+    taskbar_height_setting = max( TASKBAR_MIN_HEIGHT, min( TASKBAR_MAX_HEIGHT, s->height ));
+    autohide_enabled = s->autohide;
+    reveal_width_setting = max( 1, min( 10, s->reveal_width ));
+    reveal_align_setting = max( 0, min( 2, s->reveal_align ));
+    autohide_delay_setting = max( 0, min( 5, s->autohide_delay ));
+    always_on_top_setting = s->always_on_top;
+    icon_only_setting = s->icon_only;
+    taskbar_opacity_setting = max( 20, min( 255, s->opacity ));  /* never fully invisible */
+    taskbar_color_setting = s->taskbar_color;
+    accent_thickness_setting = max( 1, min( 6, s->accent_thickness ));
+    accent_color_mode_setting = max( 0, min( 2, s->accent_color_mode ));
+    accent_color_setting = s->accent_color;
+    lstrcpynW( start_icon_path_setting, s->start_icon_path, ARRAY_SIZE(start_icon_path_setting) );
 
     save_taskbar_settings();
+
+    if (icon_changed) reload_start_icon();
+
+    if (tray_window)
+        SetLayeredWindowAttributes( tray_window, 0, (BYTE)taskbar_opacity_setting, LWA_ALPHA );
 
     if (enable_taskbar)
     {
         do_show_systray();
         update_autohide_state();
+    }
+    else if (tray_window)
+    {
+        InvalidateRect( tray_window, NULL, TRUE );
+    }
+}
+
+static BOOL CALLBACK show_desktop_enum_proc( HWND hwnd, LPARAM lparam )
+{
+    struct minimized_window *entry;
+
+    if (hwnd == tray_window) return TRUE;
+    if (!IsWindowVisible( hwnd ) || IsIconic( hwnd )) return TRUE;
+    if (GetWindow( hwnd, GW_OWNER )) return TRUE;  /* skip dialogs/tool windows */
+
+    if (!(entry = malloc( sizeof(*entry) ))) return TRUE;
+    entry->hwnd = hwnd;
+    list_add_tail( &desktop_minimized_list, &entry->entry );
+    ShowWindow( hwnd, SW_MINIMIZE );
+    return TRUE;
+}
+
+/* "Show Desktop": minimizes every top-level window the first time, restores
+ * exactly those windows (not anything already minimized beforehand) the
+ * next time. Reachable today via TRAY_MINIMIZE_ALL/_UNDO and by
+ * double-clicking empty taskbar space; a dedicated corner button is a
+ * reasonable follow-up once this is confirmed working. */
+static void toggle_show_desktop(void)
+{
+    if (!desktop_shown)
+    {
+        EnumWindows( show_desktop_enum_proc, 0 );
+        desktop_shown = TRUE;
+    }
+    else
+    {
+        struct minimized_window *entry, *next;
+
+        LIST_FOR_EACH_ENTRY_SAFE( entry, next, &desktop_minimized_list, struct minimized_window, entry )
+        {
+            if (IsWindow( entry->hwnd )) ShowWindow( entry->hwnd, SW_RESTORE );
+            list_remove( &entry->entry );
+            free( entry );
+        }
+        desktop_shown = FALSE;
     }
 }
 
@@ -1384,8 +1697,9 @@ static void do_show_systray(void)
     tray_height = taskbar_height_setting ? taskbar_height_setting : max( icon_cy, size.cy );
     start_button_width = size.cx;
     taskbar_autohidden = FALSE;  /* re-evaluated by update_autohide_state() below */
-    SetWindowPos( tray_window, 0, 0, GetSystemMetrics( SM_CYSCREEN ) - tray_height,
-                  tray_width, tray_height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW );
+    SetWindowPos( tray_window, always_on_top_setting ? HWND_TOPMOST : HWND_TOP, 0,
+                  GetSystemMetrics( SM_CYSCREEN ) - tray_height,
+                  tray_width, tray_height, SWP_NOACTIVATE | SWP_SHOWWINDOW );
     sync_taskbar_buttons();
 
     if (autohide_enabled) collapse_taskbar();
@@ -1431,6 +1745,16 @@ static LRESULT WINAPI shell_traywnd_proc( HWND hwnd, UINT msg, WPARAM wparam, LP
         paint_taskbar_button( (const DRAWITEMSTRUCT *)lparam );
         break;
 
+    case WM_ERASEBKGND:
+    {
+        RECT rc;
+        HBRUSH brush = CreateSolidBrush( taskbar_color_setting );
+        GetClientRect( hwnd, &rc );
+        FillRect( (HDC)wparam, &rc, brush );
+        DeleteObject( brush );
+        return 1;
+    }
+
     case WM_COMMAND:
         if (LOWORD(wparam) == ID_TASKBAR_SETTINGS_CMD)
         {
@@ -1441,7 +1765,7 @@ static LRESULT WINAPI shell_traywnd_proc( HWND hwnd, UINT msg, WPARAM wparam, LP
         {
             if (LOWORD(wparam) == TRAY_MINIMIZE_ALL || LOWORD(wparam) == TRAY_MINIMIZE_ALL_UNDO)
             {
-                FIXME( "Shell command %u is not supported.\n", LOWORD(wparam) );
+                toggle_show_desktop();
                 break;
             }
             click_taskbar_button( (HWND)lparam );
@@ -1511,6 +1835,12 @@ static LRESULT WINAPI shell_traywnd_proc( HWND hwnd, UINT msg, WPARAM wparam, LP
 
     case WM_CAPTURECHANGED:
         height_dragging = FALSE;
+        break;
+
+    case WM_LBUTTONDBLCLK:
+        /* only fires for clicks on empty taskbar background; a click on a
+         * button is handled by that child button, not bubbled up here */
+        toggle_show_desktop();
         break;
 
     case WM_CONTEXTMENU:
@@ -1611,8 +1941,9 @@ void initialize_systray( BOOL arg_using_root, BOOL arg_enable_shell, BOOL arg_sh
         SetRect( &primary_rect, 0, 0, GetSystemMetrics( SM_CXSCREEN ), GetSystemMetrics( SM_CYSCREEN ) );
         SubtractRect( &taskbar_rect, &primary_rect, &work_rect );
 
-        tray_window = CreateWindowExW( WS_EX_NOACTIVATE, shell_traywnd_class.lpszClassName, NULL, WS_POPUP,
-                                       taskbar_rect.left, taskbar_rect.top, taskbar_rect.right - taskbar_rect.left,
+        tray_window = CreateWindowExW( WS_EX_NOACTIVATE | WS_EX_LAYERED, shell_traywnd_class.lpszClassName, NULL,
+                                       WS_POPUP, taskbar_rect.left, taskbar_rect.top,
+                                       taskbar_rect.right - taskbar_rect.left,
                                        taskbar_rect.bottom - taskbar_rect.top, 0, 0, 0, 0 );
     }
     else
@@ -1629,10 +1960,13 @@ void initialize_systray( BOOL arg_using_root, BOOL arg_enable_shell, BOOL arg_sh
         return;
     }
 
-    ExtractIconExA( "shell32.dll", -40, NULL, &start_icon, 1 );
     LoadStringW( NULL, IDS_START_LABEL, start_label, ARRAY_SIZE( start_label ));
 
     load_taskbar_settings();
+    reload_start_icon();
+
+    if (enable_taskbar)
+        SetLayeredWindowAttributes( tray_window, 0, (BYTE)taskbar_opacity_setting, LWA_ALPHA );
 
     add_taskbar_button( 0 );
 
