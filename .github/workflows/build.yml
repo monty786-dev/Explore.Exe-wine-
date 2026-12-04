@@ -1,0 +1,151 @@
+# Cross-builds the custom Wine explorer.exe (PE-only, via mingw-w64, 32 + 64 bit)
+# from the files in overlay/programs/explorer/.
+#
+# Save this file as  .github/workflows/build.yml
+#
+# It is the same pipeline that already built your previous explorer.exe, with
+# these additions:
+#   1. A pre-flight check that every file listed in Makefile.in exists in the
+#      overlay (a forgotten new .c file would otherwise fail much later).
+#   2. The build runs in parallel (make -j) and, if it fails, is re-run
+#      serially so build.log ends with a readable first error.
+#   3. A non-fatal check that the produced files carry the Wine builtin marker.
+#   4. Older runs of the same branch are cancelled when you push again.
+#
+# If it fails: open the run, download the "build-logs" artifact and paste the
+# error text back to Claude. build.log is the file that matters.
+
+name: Build custom explorer.exe
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'overlay/**'
+      - '.github/workflows/build.yml'
+
+concurrency:
+  group: build-explorer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same source as the build that already worked for you.
+  # To build against the Winlator tree instead, use:
+  #   WINE_REPO: https://github.com/brunodev85/wine-10.10-custom.git
+  #   WINE_REF:  main
+  WINE_REPO: https://gitlab.winehq.org/wine/wine.git
+  WINE_REF: wine-10.10
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout this repo (your overlay files)
+        uses: actions/checkout@v4
+        with:
+          path: overlay-repo
+
+      - name: Pre-flight - overlay matches Makefile.in
+        run: |
+          set -e
+          cd overlay-repo/overlay/programs/explorer
+          echo "Overlay files:"; ls -la
+          missing=0
+          for f in $(sed -n '/^SOURCES/,$p' Makefile.in | tr -d '\\' | grep -oE '[A-Za-z0-9_]+\.(c|rc)'); do
+            if [ ! -f "$f" ]; then
+              echo "::error::Makefile.in lists $f but it is not in overlay/programs/explorer"
+              missing=1
+            fi
+          done
+          for f in *.c; do
+            grep -q "$f" Makefile.in || echo "::warning::$f is in the overlay but not listed in Makefile.in, so it will NOT be built"
+          done
+          exit $missing
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential flex bison gettext perl \
+            gcc-mingw-w64 g++-mingw-w64 mingw-w64-tools \
+            git
+
+      - name: Clone Wine source
+        run: |
+          git clone --depth 1 --branch "$WINE_REF" "$WINE_REPO" wine-src
+
+      - name: Apply your overlay onto programs/explorer
+        run: |
+          set -e
+          SRC=overlay-repo/overlay/programs/explorer
+          DST=wine-src/programs/explorer
+          cp -v "$SRC"/* "$DST"/
+
+      - name: Configure (PE-only, 32+64-bit, via mingw-w64)
+        working-directory: wine-src
+        run: |
+          set -o pipefail
+          mkdir build-pe
+          cd build-pe
+          # --without-x / --without-wayland / --without-freetype: only the
+          # cross-compiled Windows PE explorer.exe (--with-mingw) is wanted,
+          # not Wine's Linux host side, so none of those dev packages are needed.
+          ../configure \
+            --enable-archs=i386,x86_64 \
+            --with-mingw \
+            --disable-tests \
+            --without-x \
+            --without-wayland \
+            --without-freetype \
+            2>&1 | tee ../../configure.log
+
+      - name: Build
+        working-directory: wine-src/build-pe
+        run: |
+          set -o pipefail
+          # parallel first (fast); if anything fails, redo serially so the
+          # first real compiler error is the last thing in build.log
+          if ! make -j"$(nproc)" 2>&1 | tee ../../build.log; then
+            echo "::warning::parallel build failed, re-running serially to get a clean error"
+            make 2>&1 | tee -a ../../build.log
+          fi
+
+      # Runs whether the steps above succeeded or failed.
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            configure.log
+            build.log
+          if-no-files-found: warn
+
+      - name: Collect the built explorer.exe files
+        if: success()
+        run: |
+          set -e
+          mkdir -p dist
+          cp -v wine-src/build-pe/programs/explorer/i386-windows/explorer.exe   dist/explorer_i386.exe
+          cp -v wine-src/build-pe/programs/explorer/x86_64-windows/explorer.exe dist/explorer_x86_64.exe
+          cp -v overlay-repo/install_custom_explorer.bat dist/ 2>/dev/null || true
+          ls -la dist
+
+      - name: Check the Wine builtin marker (informational)
+        if: success()
+        run: |
+          for f in dist/explorer_i386.exe dist/explorer_x86_64.exe; do
+            if grep -aq "Wine builtin DLL" "$f"; then
+              echo "OK: $f carries the Wine builtin marker"
+            else
+              echo "::warning::$f has no 'Wine builtin DLL' marker - Wine may treat it as a native exe"
+            fi
+          done
+
+      - name: Upload explorer.exe
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: explorer-exe
+          path: dist/*
+          if-no-files-found: error
