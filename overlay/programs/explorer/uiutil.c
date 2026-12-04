@@ -31,14 +31,13 @@
 #include <wchar.h>
 
 #include <windows.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 
 #include <wine/debug.h>
 
 #include "explorer_private.h"
-
-WINE_DEFAULT_DEBUG_CHANNEL(explorer);
 
 #ifndef PROCESS_QUERY_LIMITED_INFORMATION
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000

@@ -32,8 +32,6 @@
 #include "explorer_private.h"
 #include "resource.h"
 
-WINE_DEFAULT_DEBUG_CHANNEL(explorer);
-
 #define SETTINGS_CLASS   L"WineExplorerSettings"
 
 #define ID_TAB           500
