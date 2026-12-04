@@ -55,6 +55,11 @@
 #define IDC_ACCENT_COLOR_MODE     1018
 #define IDC_ACCENT_COLOR_BTN      1019
 #define IDC_AUTOHIDE_DELAY_SLIDER 1020
+#define IDC_ICON_SIZE_SLIDER      1021
+#define IDC_REVEAL_COLOR_BTN      1022
+#define IDC_REVEAL_OPACITY_SLIDER 1023
+#define IDC_REVEAL_SPAN           1024
+#define IDC_REVEAL_SPAN_SPIN      1025
 
 /* taskbar context menu command */
 #define ID_TASKBAR_SETTINGS_CMD   2001

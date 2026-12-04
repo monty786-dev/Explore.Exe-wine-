@@ -50,6 +50,12 @@ struct taskbar_settings
     int accent_color_mode;
     COLORREF accent_color;
     WCHAR start_icon_path[MAX_PATH]; /* empty = built-in default icon */
+    int icon_size;              /* px, 0 = default (16 app / 20 start) */
+
+    /* reveal strip: deliberately independent from the taskbar's own look */
+    COLORREF reveal_color;
+    int reveal_opacity;         /* 0-255; 0 = fully invisible but still hoverable */
+    int reveal_span;            /* px, how wide along the dock edge */
 };
 
 extern void show_taskbar_settings( HWND owner );

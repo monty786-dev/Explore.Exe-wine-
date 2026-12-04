@@ -44,6 +44,7 @@ static const WCHAR *const accent_mode_names[] =
  * file-scope statics since this dialog is always modal (one at a time) */
 static COLORREF dlg_taskbar_color;
 static COLORREF dlg_accent_color;
+static COLORREF dlg_reveal_color;
 static WCHAR    dlg_start_icon_path[MAX_PATH];
 
 static void update_icon_preview( HWND hwnd )
@@ -69,7 +70,11 @@ static void set_autohide_controls_enabled( HWND hwnd, BOOL on )
 {
     EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_WIDTH ), on );
     EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_WIDTH_SPIN ), on );
+    EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_SPAN ), on );
+    EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_SPAN_SPIN ), on );
     EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_ALIGN ), on );
+    EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_COLOR_BTN ), on );
+    EnableWindow( GetDlgItem( hwnd, IDC_REVEAL_OPACITY_SLIDER ), on );
     EnableWindow( GetDlgItem( hwnd, IDC_AUTOHIDE_DELAY_SLIDER ), on );
 }
 
@@ -131,11 +136,15 @@ static void init_controls( HWND hwnd )
 
     dlg_taskbar_color = s.taskbar_color;
     dlg_accent_color = s.accent_color;
+    dlg_reveal_color = s.reveal_color;
     lstrcpynW( dlg_start_icon_path, s.start_icon_path, ARRAY_SIZE(dlg_start_icon_path) );
     update_icon_preview( hwnd );
 
     SendDlgItemMessageW( hwnd, IDC_TRANSPARENCY_SLIDER, TBM_SETRANGE, TRUE, MAKELPARAM(20, 255) );
     SendDlgItemMessageW( hwnd, IDC_TRANSPARENCY_SLIDER, TBM_SETPOS, TRUE, s.opacity );
+
+    SendDlgItemMessageW( hwnd, IDC_ICON_SIZE_SLIDER, TBM_SETRANGE, TRUE, MAKELPARAM(12, 32) );
+    SendDlgItemMessageW( hwnd, IDC_ICON_SIZE_SLIDER, TBM_SETPOS, TRUE, s.icon_size ? s.icon_size : 16 );
 
     SendDlgItemMessageW( hwnd, IDC_ACCENT_THICKNESS_SLIDER, TBM_SETRANGE, TRUE, MAKELPARAM(1, 6) );
     SendDlgItemMessageW( hwnd, IDC_ACCENT_THICKNESS_SLIDER, TBM_SETPOS, TRUE, s.accent_thickness );
@@ -151,10 +160,16 @@ static void init_controls( HWND hwnd )
     SendDlgItemMessageW( hwnd, IDC_REVEAL_WIDTH_SPIN, UDM_SETRANGE32, 1, 10 );
     SendDlgItemMessageW( hwnd, IDC_REVEAL_WIDTH_SPIN, UDM_SETPOS32, 0, s.reveal_width );
 
+    SendDlgItemMessageW( hwnd, IDC_REVEAL_SPAN_SPIN, UDM_SETRANGE32, 40, 2000 );
+    SendDlgItemMessageW( hwnd, IDC_REVEAL_SPAN_SPIN, UDM_SETPOS32, 0, s.reveal_span );
+
     combo = GetDlgItem( hwnd, IDC_REVEAL_ALIGN );
     for (i = 0; i < ARRAY_SIZE(align_names); i++)
         SendMessageW( combo, CB_ADDSTRING, 0, (LPARAM)align_names[i] );
     SendMessageW( combo, CB_SETCURSEL, s.reveal_align, 0 );
+
+    SendDlgItemMessageW( hwnd, IDC_REVEAL_OPACITY_SLIDER, TBM_SETRANGE, TRUE, MAKELPARAM(0, 255) );
+    SendDlgItemMessageW( hwnd, IDC_REVEAL_OPACITY_SLIDER, TBM_SETPOS, TRUE, s.reveal_opacity );
 
     SendDlgItemMessageW( hwnd, IDC_AUTOHIDE_DELAY_SLIDER, TBM_SETRANGE, TRUE, MAKELPARAM(0, 5) );
     SendDlgItemMessageW( hwnd, IDC_AUTOHIDE_DELAY_SLIDER, TBM_SETPOS, TRUE, s.autohide_delay );
@@ -173,17 +188,21 @@ static void reset_controls_to_defaults( HWND hwnd )
 
     dlg_taskbar_color = RGB(32,32,32);
     dlg_accent_color = RGB(0,120,215);
+    dlg_reveal_color = RGB(32,32,32);
     dlg_start_icon_path[0] = 0;
     update_icon_preview( hwnd );
 
     SendDlgItemMessageW( hwnd, IDC_TRANSPARENCY_SLIDER, TBM_SETPOS, TRUE, 255 );
+    SendDlgItemMessageW( hwnd, IDC_ICON_SIZE_SLIDER, TBM_SETPOS, TRUE, 16 );
     SendDlgItemMessageW( hwnd, IDC_ACCENT_THICKNESS_SLIDER, TBM_SETPOS, TRUE, 3 );
     SendMessageW( GetDlgItem( hwnd, IDC_ACCENT_COLOR_MODE ), CB_SETCURSEL, 0, 0 );
     set_accent_controls_enabled( hwnd, 0 );
 
     CheckDlgButton( hwnd, IDC_AUTOHIDE_CHECK, BST_UNCHECKED );
     SendDlgItemMessageW( hwnd, IDC_REVEAL_WIDTH_SPIN, UDM_SETPOS32, 0, 2 );
+    SendDlgItemMessageW( hwnd, IDC_REVEAL_SPAN_SPIN, UDM_SETPOS32, 0, 220 );
     SendMessageW( GetDlgItem( hwnd, IDC_REVEAL_ALIGN ), CB_SETCURSEL, 0, 0 );
+    SendDlgItemMessageW( hwnd, IDC_REVEAL_OPACITY_SLIDER, TBM_SETPOS, TRUE, 255 );
     SendDlgItemMessageW( hwnd, IDC_AUTOHIDE_DELAY_SLIDER, TBM_SETPOS, TRUE, 0 );
     set_autohide_controls_enabled( hwnd, FALSE );
 }
@@ -201,9 +220,11 @@ static void apply_from_controls( HWND hwnd )
 
     s.taskbar_color = dlg_taskbar_color;
     s.accent_color = dlg_accent_color;
+    s.reveal_color = dlg_reveal_color;
     lstrcpynW( s.start_icon_path, dlg_start_icon_path, ARRAY_SIZE(s.start_icon_path) );
 
     s.opacity = (int)SendDlgItemMessageW( hwnd, IDC_TRANSPARENCY_SLIDER, TBM_GETPOS, 0, 0 );
+    s.icon_size = (int)SendDlgItemMessageW( hwnd, IDC_ICON_SIZE_SLIDER, TBM_GETPOS, 0, 0 );
     s.accent_thickness = (int)SendDlgItemMessageW( hwnd, IDC_ACCENT_THICKNESS_SLIDER, TBM_GETPOS, 0, 0 );
 
     sel = SendDlgItemMessageW( hwnd, IDC_ACCENT_COLOR_MODE, CB_GETCURSEL, 0, 0 );
@@ -211,10 +232,12 @@ static void apply_from_controls( HWND hwnd )
 
     s.autohide = IsDlgButtonChecked( hwnd, IDC_AUTOHIDE_CHECK ) == BST_CHECKED;
     s.reveal_width = GetDlgItemInt( hwnd, IDC_REVEAL_WIDTH, NULL, FALSE );
+    s.reveal_span = GetDlgItemInt( hwnd, IDC_REVEAL_SPAN, NULL, FALSE );
 
     sel = SendDlgItemMessageW( hwnd, IDC_REVEAL_ALIGN, CB_GETCURSEL, 0, 0 );
     s.reveal_align = (sel == CB_ERR) ? 0 : (int)sel;
 
+    s.reveal_opacity = (int)SendDlgItemMessageW( hwnd, IDC_REVEAL_OPACITY_SLIDER, TBM_GETPOS, 0, 0 );
     s.autohide_delay = (int)SendDlgItemMessageW( hwnd, IDC_AUTOHIDE_DELAY_SLIDER, TBM_GETPOS, 0, 0 );
 
     apply_taskbar_settings( &s );
@@ -256,6 +279,10 @@ static INT_PTR CALLBACK settings_dlgproc( HWND hwnd, UINT msg, WPARAM wparam, LP
 
         case IDC_ACCENT_COLOR_BTN:
             pick_color( hwnd, &dlg_accent_color );
+            return TRUE;
+
+        case IDC_REVEAL_COLOR_BTN:
+            pick_color( hwnd, &dlg_reveal_color );
             return TRUE;
 
         case IDC_START_ICON_BROWSE_BTN:

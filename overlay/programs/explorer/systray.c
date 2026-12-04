@@ -101,6 +101,8 @@ struct taskbar_button
     HWND        button;
     BOOL        active;
     BOOL        visible;
+    HICON       fallback_icon;   /* from the exe file, cached; see get_button_icon() */
+    BOOL        fallback_tried;  /* so a failed lookup isn't retried every paint */
 };
 
 static struct list taskbar_buttons = LIST_INIT( taskbar_buttons );
@@ -153,6 +155,24 @@ static int      accent_thickness_setting = 3;           /* px */
 static int      accent_color_mode_setting;              /* 0=default,1=fixed,2=per-app */
 static COLORREF accent_color_setting;                   /* set to WIN10_ACCENT_COLOR below */
 static WCHAR    start_icon_path_setting[MAX_PATH];       /* empty = built-in default icon */
+static int      taskbar_icon_size_setting;               /* px, 0 = default (16 app / 20 start) */
+
+/* reveal strip: independent from the taskbar's own look, since it's a
+ * separate, deliberately minimal hover-trigger surface */
+static COLORREF reveal_color_setting;        /* set to WIN10_TASKBAR_BG below */
+static int      reveal_opacity_setting = 255;/* 0-255, 0 = fully invisible but still hoverable */
+static int      reveal_span_setting = 220;   /* px, how wide along the dock edge */
+
+#define CLOCK_BUTTON_ID        ((UINT_PTR)1)
+#define SHOW_DESKTOP_BUTTON_ID ((UINT_PTR)2)
+#define NOTIFY_CHEVRON_ID      ((UINT_PTR)3)
+#define CLOCK_WIDTH   70
+#define SHOW_DESKTOP_WIDTH 10
+#define NOTIFY_CHEVRON_WIDTH 18
+#define CLOCK_TIMER_ID 11
+#define RIGHT_ELEMENTS_WIDTH (SHOW_DESKTOP_WIDTH + CLOCK_WIDTH + NOTIFY_CHEVRON_WIDTH)
+
+static HWND clock_button, show_desktop_button, notify_chevron_button;
 
 #define TASKBAR_MIN_HEIGHT   24
 #define TASKBAR_MAX_HEIGHT   96
@@ -397,7 +417,7 @@ static POINT get_icon_pos( struct icon *icon )
 
     if (enable_taskbar)
     {
-        pos.x = tray_width - icon_cx * (icon->display + 1);
+        pos.x = tray_width - RIGHT_ELEMENTS_WIDTH - icon_cx * (icon->display + 1);
         pos.y = (tray_height - icon_cy) / 2;
     }
     else
@@ -860,11 +880,22 @@ static void sync_taskbar_buttons(void)
     struct taskbar_button *win;
     int pos = 0, count = 0;
     int width = taskbar_button_width;
-    int right = tray_width - nb_displayed * icon_cx;
+    int right = tray_width - RIGHT_ELEMENTS_WIDTH - nb_displayed * icon_cx;
     HWND foreground = GetAncestor( GetForegroundWindow(), GA_ROOTOWNER );
 
     if (!enable_taskbar) return;
     if (!IsWindowVisible( tray_window )) return;
+
+    if (show_desktop_button)
+        SetWindowPos( show_desktop_button, 0, tray_width - SHOW_DESKTOP_WIDTH, 0,
+                      SHOW_DESKTOP_WIDTH, tray_height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW );
+    if (clock_button)
+        SetWindowPos( clock_button, 0, tray_width - SHOW_DESKTOP_WIDTH - CLOCK_WIDTH, 0,
+                      CLOCK_WIDTH, tray_height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW );
+    if (notify_chevron_button)
+        SetWindowPos( notify_chevron_button, 0,
+                      tray_width - SHOW_DESKTOP_WIDTH - CLOCK_WIDTH - NOTIFY_CHEVRON_WIDTH, 0,
+                      NOTIFY_CHEVRON_WIDTH, tray_height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW );
 
     LIST_FOR_EACH_ENTRY( win, &taskbar_buttons, struct taskbar_button, entry )
     {
@@ -1039,20 +1070,61 @@ static void remove_taskbar_button( HWND hwnd )
     if (!win) return;
     list_remove( &win->entry );
     DestroyWindow( win->button );
+    if (win->fallback_icon) DestroyIcon( win->fallback_icon );
     free( win );
 }
 
 /* draws a running window's small icon + title, left-aligned, in white, the
  * way the Windows 10 taskbar renders its running-application buttons */
-static void draw_app_button_content( HDC hdc, const RECT *rect, HWND hwnd )
+/* a window's icon is normally fetched live via WM_GETICON/class icon
+ * (cheap, always up to date), but plenty of ordinary apps never set either
+ * and only have an icon as a resource of their .exe, the way the real
+ * Windows taskbar still finds one for them. That lookup (SHGetFileInfoW)
+ * is comparatively expensive and allocates a new icon each time, so the
+ * result is cached on the button entry and only looked up once. */
+static HICON get_button_icon( struct taskbar_button *win )
 {
-    static const int icon_size = 16;
     HICON icon;
-    int x, y;
 
-    icon = (HICON)SendMessageW( hwnd, WM_GETICON, ICON_SMALL2, 0 );
-    if (!icon) icon = (HICON)SendMessageW( hwnd, WM_GETICON, ICON_SMALL, 0 );
-    if (!icon) icon = (HICON)GetClassLongPtrW( hwnd, GCLP_HICONSM );
+    icon = (HICON)SendMessageW( win->hwnd, WM_GETICON, ICON_SMALL2, 0 );
+    if (!icon) icon = (HICON)SendMessageW( win->hwnd, WM_GETICON, ICON_SMALL, 0 );
+    if (!icon) icon = (HICON)GetClassLongPtrW( win->hwnd, GCLP_HICONSM );
+    if (icon) return icon;
+
+    if (win->fallback_icon) return win->fallback_icon;
+    if (win->fallback_tried) return NULL;
+
+    win->fallback_tried = TRUE;
+    {
+        DWORD pid = 0;
+        HANDLE process;
+
+        GetWindowThreadProcessId( win->hwnd, &pid );
+        process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid );
+        if (process)
+        {
+            WCHAR path[MAX_PATH];
+            DWORD len = ARRAY_SIZE(path);
+
+            if (QueryFullProcessImageNameW( process, 0, path, &len ))
+            {
+                SHFILEINFOW shfi;
+                ZeroMemory( &shfi, sizeof(shfi) );
+                if (SHGetFileInfoW( path, 0, &shfi, sizeof(shfi), SHGFI_ICON | SHGFI_SMALLICON ))
+                    win->fallback_icon = shfi.hIcon;
+            }
+            CloseHandle( process );
+        }
+    }
+    return win->fallback_icon;
+}
+
+static void draw_app_button_content( HDC hdc, const RECT *rect, struct taskbar_button *win )
+{
+    static const int icon_size_default = 16;
+    int icon_size = taskbar_icon_size_setting ? taskbar_icon_size_setting : icon_size_default;
+    HICON icon = get_button_icon( win );
+    int x, y;
 
     if (icon_only_setting)
     {
@@ -1071,7 +1143,7 @@ static void draw_app_button_content( HDC hdc, const RECT *rect, HWND hwnd )
         RECT text_rect = *rect;
         HFONT old_font;
 
-        if (!GetWindowTextW( hwnd, title, ARRAY_SIZE(title) )) title[0] = 0;
+        if (!GetWindowTextW( win->hwnd, title, ARRAY_SIZE(title) )) title[0] = 0;
 
         text_rect.left = x + icon_size + 6;
         text_rect.right -= 4;
@@ -1089,7 +1161,8 @@ static void draw_app_button_content( HDC hdc, const RECT *rect, HWND hwnd )
  * icon-only Start button on the Windows 10 taskbar */
 static void draw_start_button_content( HDC hdc, const RECT *rect )
 {
-    static const int icon_size = 20;
+    static const int icon_size_default = 20;
+    int icon_size = taskbar_icon_size_setting ? taskbar_icon_size_setting + 4 : icon_size_default;
     int x = (rect->left + rect->right - icon_size) / 2;
     int y = (rect->top + rect->bottom - icon_size) / 2;
 
@@ -1118,6 +1191,79 @@ static COLORREF get_accent_color( HWND hwnd )
     case 2: return random_color_for_hwnd( hwnd );
     default: return WIN10_ACCENT_COLOR;
     }
+}
+
+static WCHAR clock_text[32];
+
+/* always the device's own actual local time -- only the FORMATTING
+ * (DD-MM-YYYY date order, 12-hour clock with AM/PM) follows the
+ * conventional Indian style, rather than assuming or forcing any
+ * particular timezone */
+static void update_clock_text(void)
+{
+    SYSTEMTIME st;
+    int hour12;
+    const WCHAR *ampm;
+
+    GetLocalTime( &st );
+
+    hour12 = st.wHour % 12;
+    if (!hour12) hour12 = 12;
+    ampm = st.wHour < 12 ? L"AM" : L"PM";
+
+    wsprintfW( clock_text, L"%02d:%02d %s\n%02d-%02d-%04d",
+               hour12, st.wMinute, ampm, st.wDay, st.wMonth, st.wYear );
+
+    if (clock_button) InvalidateRect( clock_button, NULL, TRUE );
+}
+
+static void paint_clock_button( const DRAWITEMSTRUCT *dis )
+{
+    RECT rect;
+    HBRUSH brush = CreateSolidBrush( taskbar_color_setting );
+    HFONT old_font;
+
+    GetClientRect( dis->hwndItem, &rect );
+    FillRect( dis->hDC, &rect, brush );
+    DeleteObject( brush );
+
+    old_font = SelectObject( dis->hDC, GetStockObject( DEFAULT_GUI_FONT ));
+    SetBkMode( dis->hDC, TRANSPARENT );
+    SetTextColor( dis->hDC, WIN10_TEXT_COLOR );
+    DrawTextW( dis->hDC, clock_text, -1, &rect, DT_CENTER | DT_NOCLIP | DT_NOPREFIX );
+    SelectObject( dis->hDC, old_font );
+}
+
+/* deliberately blank, matching the real Windows 10 "show desktop" sliver,
+ * which is invisible until hovered -- no hover-highlight yet */
+static void paint_show_desktop_button( const DRAWITEMSTRUCT *dis )
+{
+    RECT rect;
+    HBRUSH brush = CreateSolidBrush( taskbar_color_setting );
+
+    GetClientRect( dis->hwndItem, &rect );
+    FillRect( dis->hDC, &rect, brush );
+    DeleteObject( brush );
+}
+
+/* visual placeholder only: there is no hidden/overflow icon concept yet
+ * (every notification icon is always shown), so this doesn't do anything
+ * functional when clicked yet -- see SETTINGS_PANEL notes */
+static void paint_notify_chevron( const DRAWITEMSTRUCT *dis )
+{
+    RECT rect;
+    HBRUSH brush = CreateSolidBrush( taskbar_color_setting );
+    HFONT old_font;
+
+    GetClientRect( dis->hwndItem, &rect );
+    FillRect( dis->hDC, &rect, brush );
+    DeleteObject( brush );
+
+    old_font = SelectObject( dis->hDC, GetStockObject( DEFAULT_GUI_FONT ));
+    SetBkMode( dis->hDC, TRANSPARENT );
+    SetTextColor( dis->hDC, WIN10_TEXT_COLOR );
+    DrawTextW( dis->hDC, L"^", -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX );
+    SelectObject( dis->hDC, old_font );
 }
 
 static void paint_taskbar_button( const DRAWITEMSTRUCT *dis )
@@ -1153,7 +1299,7 @@ static void paint_taskbar_button( const DRAWITEMSTRUCT *dis )
             FillRect( dis->hDC, &accent, brush );
             DeleteObject( brush );
         }
-        draw_app_button_content( dis->hDC, &rect, win->hwnd );
+        draw_app_button_content( dis->hDC, &rect, win );
     }
     else /* start button */
     {
@@ -1341,6 +1487,10 @@ static void load_taskbar_settings(void)
     accent_color_mode_setting = 0;
     accent_color_setting = WIN10_ACCENT_COLOR;
     start_icon_path_setting[0] = 0;
+    taskbar_icon_size_setting = 0;
+    reveal_color_setting = WIN10_TASKBAR_BG;
+    reveal_opacity_setting = 255;
+    reveal_span_setting = 220;
 
     if (RegOpenKeyW( HKEY_CURRENT_USER, L"Software\\Wine\\Explorer\\Taskbar", &hkey ))
         return;
@@ -1398,6 +1548,22 @@ static void load_taskbar_settings(void)
         type != REG_SZ)
         start_icon_path_setting[0] = 0;
 
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"IconSize", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        taskbar_icon_size_setting = max( 0, min( 32, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"RevealColor", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        reveal_color_setting = (COLORREF)value;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"RevealOpacity", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        reveal_opacity_setting = max( 0, min( 255, (int)value ));
+
+    size = sizeof(value);
+    if (!RegQueryValueExW( hkey, L"RevealSpan", NULL, &type, (LPBYTE)&value, &size ) && type == REG_DWORD)
+        reveal_span_setting = max( 40, min( 2000, (int)value ));
+
     RegCloseKey( hkey );
 }
 
@@ -1440,6 +1606,14 @@ static void save_taskbar_settings(void)
     RegSetValueExW( hkey, L"AccentColor", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
     RegSetValueExW( hkey, L"StartIconPath", 0, REG_SZ, (BYTE *)start_icon_path_setting,
                     (lstrlenW( start_icon_path_setting ) + 1) * sizeof(WCHAR) );
+    value = taskbar_icon_size_setting;
+    RegSetValueExW( hkey, L"IconSize", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = reveal_color_setting;
+    RegSetValueExW( hkey, L"RevealColor", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = reveal_opacity_setting;
+    RegSetValueExW( hkey, L"RevealOpacity", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
+    value = reveal_span_setting;
+    RegSetValueExW( hkey, L"RevealSpan", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
 
     RegCloseKey( hkey );
 }
@@ -1450,24 +1624,37 @@ static void get_reveal_rect( RECT *rect )
 {
     int screen_w = GetSystemMetrics( SM_CXSCREEN );
     int screen_h = GetSystemMetrics( SM_CYSCREEN );
-    int width = max( 1, reveal_width_setting );
-    int third = screen_w / 3;
+    int thickness = max( 1, reveal_width_setting );
+    int span = max( 1, min( screen_w, reveal_span_setting ));
 
-    SetRect( rect, 0, screen_h - width, screen_w, screen_h );
+    SetRect( rect, 0, screen_h - thickness, screen_w, screen_h );
 
     switch (reveal_align_setting)
     {
     case 1: /* center */
-        rect->left = (screen_w - third) / 2;
-        rect->right = rect->left + third;
+        rect->left = (screen_w - span) / 2;
+        rect->right = rect->left + span;
         break;
     case 2: /* right */
-        rect->left = screen_w - third;
+        rect->left = screen_w - span;
         break;
     default: /* left */
-        rect->right = third;
+        rect->right = span;
         break;
     }
+}
+
+static void set_all_buttons_visible( BOOL visible )
+{
+    struct taskbar_button *win;
+    int cmd = visible ? SW_SHOWNA : SW_HIDE;
+
+    LIST_FOR_EACH_ENTRY( win, &taskbar_buttons, struct taskbar_button, entry )
+        ShowWindow( win->button, cmd );
+
+    if (clock_button) ShowWindow( clock_button, cmd );
+    if (show_desktop_button) ShowWindow( show_desktop_button, cmd );
+    if (notify_chevron_button) ShowWindow( notify_chevron_button, cmd );
 }
 
 static void collapse_taskbar(void)
@@ -1476,8 +1663,11 @@ static void collapse_taskbar(void)
 
     if (taskbar_autohidden) return;
     get_reveal_rect( &rect );
+    set_all_buttons_visible( FALSE );
     SetWindowPos( tray_window, HWND_TOPMOST, rect.left, rect.top, rect.right - rect.left,
                   rect.bottom - rect.top, SWP_NOACTIVATE );
+    SetLayeredWindowAttributes( tray_window, 0, (BYTE)reveal_opacity_setting, LWA_ALPHA );
+    InvalidateRect( tray_window, NULL, TRUE );
     taskbar_autohidden = TRUE;
 }
 
@@ -1486,8 +1676,11 @@ static void expand_taskbar(void)
     if (!taskbar_autohidden) return;
     SetWindowPos( tray_window, HWND_TOPMOST, 0, GetSystemMetrics( SM_CYSCREEN ) - tray_height,
                   tray_width, tray_height, SWP_NOACTIVATE );
+    SetLayeredWindowAttributes( tray_window, 0, (BYTE)taskbar_opacity_setting, LWA_ALPHA );
     taskbar_autohidden = FALSE;
+    set_all_buttons_visible( TRUE );
     sync_taskbar_buttons();
+    update_clock_text();
 }
 
 /* polled on a timer rather than WM_MOUSEMOVE, since the mouse is usually
@@ -1578,6 +1771,10 @@ void get_taskbar_settings( struct taskbar_settings *s )
     s->accent_color_mode = accent_color_mode_setting;
     s->accent_color = accent_color_setting;
     lstrcpynW( s->start_icon_path, start_icon_path_setting, ARRAY_SIZE(s->start_icon_path) );
+    s->icon_size = taskbar_icon_size_setting;
+    s->reveal_color = reveal_color_setting;
+    s->reveal_opacity = reveal_opacity_setting;
+    s->reveal_span = reveal_span_setting;
 }
 
 /* called by the settings dialog (settingswnd.c) when the user hits OK/Apply */
@@ -1598,6 +1795,10 @@ void apply_taskbar_settings( const struct taskbar_settings *s )
     accent_color_mode_setting = max( 0, min( 2, s->accent_color_mode ));
     accent_color_setting = s->accent_color;
     lstrcpynW( start_icon_path_setting, s->start_icon_path, ARRAY_SIZE(start_icon_path_setting) );
+    taskbar_icon_size_setting = max( 0, min( 32, s->icon_size ));
+    reveal_color_setting = s->reveal_color;
+    reveal_opacity_setting = max( 0, min( 255, s->reveal_opacity ));
+    reveal_span_setting = max( 40, min( 2000, s->reveal_span ));
 
     save_taskbar_settings();
 
@@ -1742,18 +1943,31 @@ static LRESULT WINAPI shell_traywnd_proc( HWND hwnd, UINT msg, WPARAM wparam, LP
         return 0;
 
     case WM_DRAWITEM:
-        paint_taskbar_button( (const DRAWITEMSTRUCT *)lparam );
+    {
+        const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lparam;
+        switch (dis->CtlID)
+        {
+        case CLOCK_BUTTON_ID: paint_clock_button( dis ); break;
+        case SHOW_DESKTOP_BUTTON_ID: paint_show_desktop_button( dis ); break;
+        case NOTIFY_CHEVRON_ID: paint_notify_chevron( dis ); break;
+        default: paint_taskbar_button( dis ); break;
+        }
         break;
+    }
 
     case WM_ERASEBKGND:
     {
         RECT rc;
-        HBRUSH brush = CreateSolidBrush( taskbar_color_setting );
+        HBRUSH brush = CreateSolidBrush( taskbar_autohidden ? reveal_color_setting : taskbar_color_setting );
         GetClientRect( hwnd, &rc );
         FillRect( (HDC)wparam, &rc, brush );
         DeleteObject( brush );
         return 1;
     }
+
+    case WM_TIMER:
+        if (wparam == CLOCK_TIMER_ID) { update_clock_text(); return 0; }
+        break;
 
     case WM_COMMAND:
         if (LOWORD(wparam) == ID_TASKBAR_SETTINGS_CMD)
@@ -1763,9 +1977,17 @@ static LRESULT WINAPI shell_traywnd_proc( HWND hwnd, UINT msg, WPARAM wparam, LP
         }
         if (HIWORD(wparam) == BN_CLICKED)
         {
-            if (LOWORD(wparam) == TRAY_MINIMIZE_ALL || LOWORD(wparam) == TRAY_MINIMIZE_ALL_UNDO)
+            if (LOWORD(wparam) == TRAY_MINIMIZE_ALL || LOWORD(wparam) == TRAY_MINIMIZE_ALL_UNDO ||
+                LOWORD(wparam) == SHOW_DESKTOP_BUTTON_ID)
             {
                 toggle_show_desktop();
+                break;
+            }
+            if (LOWORD(wparam) == NOTIFY_CHEVRON_ID || LOWORD(wparam) == CLOCK_BUTTON_ID)
+            {
+                /* chevron: visual placeholder only, nothing to show yet.
+                 * clock: no calendar flyout yet. Neither is an app window,
+                 * so neither goes through click_taskbar_button. */
                 break;
             }
             click_taskbar_button( (HWND)lparam );
@@ -1972,6 +2194,17 @@ void initialize_systray( BOOL arg_using_root, BOOL arg_enable_shell, BOOL arg_sh
 
     if (enable_taskbar)
     {
+        clock_button = CreateWindowW( WC_BUTTONW, NULL, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                      0, 0, 0, 0, tray_window, (HMENU)CLOCK_BUTTON_ID, NULL, NULL );
+        show_desktop_button = CreateWindowW( WC_BUTTONW, NULL, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                             0, 0, 0, 0, tray_window, (HMENU)SHOW_DESKTOP_BUTTON_ID,
+                                             NULL, NULL );
+        notify_chevron_button = CreateWindowW( WC_BUTTONW, NULL, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                               0, 0, 0, 0, tray_window, (HMENU)NOTIFY_CHEVRON_ID,
+                                               NULL, NULL );
+        update_clock_text();
+        SetTimer( tray_window, CLOCK_TIMER_ID, 15000, NULL );
+
         do_show_systray();
         update_autohide_state();
     }

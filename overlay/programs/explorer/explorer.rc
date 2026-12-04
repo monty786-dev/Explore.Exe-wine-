@@ -41,7 +41,7 @@ STRINGTABLE
     IDS_FILE_EXPLORER_LABEL    "File Explorer"
 }
 
-IDD_TASKBAR_SETTINGS DIALOGEX 0, 0, 270, 416
+IDD_TASKBAR_SETTINGS DIALOGEX 0, 0, 270, 514
 STYLE DS_MODALFRAME | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Taskbar Settings"
 FONT 8, "MS Shell Dlg"
@@ -65,49 +65,63 @@ BEGIN
     PUSHBUTTON      "Choose Taskbar Color...", IDC_TASKBAR_COLOR_BTN, 14, 70, 150, 14
     PUSHBUTTON      "Reset All to Defaults", IDC_RESET_BTN, 170, 70, 86, 14
 
-    GROUPBOX        "Start Button Icon", -1, 6, 100, 258, 46
+    GROUPBOX        "Icons", -1, 6, 100, 258, 78
     CONTROL         "", IDC_START_ICON_PREVIEW, "STATIC",
                     SS_ICON | WS_VISIBLE, 14, 112, 20, 20
     PUSHBUTTON      "Browse...", IDC_START_ICON_BROWSE_BTN, 42, 116, 70, 14
     PUSHBUTTON      "Reset to Default", IDC_START_ICON_RESET_BTN, 116, 116, 80, 14
+    LTEXT           "Icon size (px, start + running apps):", -1, 14, 146, 150, 8
+    CONTROL         "", IDC_ICON_SIZE_SLIDER, "msctls_trackbar32",
+                    TBS_AUTOTICKS | WS_TABSTOP, 14, 156, 154, 16
 
-    GROUPBOX        "Appearance", -1, 6, 150, 258, 118
+    GROUPBOX        "Appearance", -1, 6, 182, 258, 118
 
-    LTEXT           "Transparency:", -1, 14, 164, 80, 8
+    LTEXT           "Transparency:", -1, 14, 196, 80, 8
     CONTROL         "", IDC_TRANSPARENCY_SLIDER, "msctls_trackbar32",
-                    TBS_AUTOTICKS | WS_TABSTOP, 100, 160, 154, 16
+                    TBS_AUTOTICKS | WS_TABSTOP, 100, 192, 154, 16
 
-    LTEXT           "Running-app indicator thickness:", -1, 14, 182, 160, 8
+    LTEXT           "Running-app indicator thickness:", -1, 14, 214, 160, 8
     CONTROL         "", IDC_ACCENT_THICKNESS_SLIDER, "msctls_trackbar32",
-                    TBS_AUTOTICKS | WS_TABSTOP, 14, 194, 154, 16
+                    TBS_AUTOTICKS | WS_TABSTOP, 14, 226, 154, 16
 
-    LTEXT           "Indicator color:", -1, 14, 214, 80, 8
-    COMBOBOX        IDC_ACCENT_COLOR_MODE, 100, 212, 100, 60,
+    LTEXT           "Indicator color:", -1, 14, 246, 80, 8
+    COMBOBOX        IDC_ACCENT_COLOR_MODE, 100, 244, 100, 60,
                     CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
-    PUSHBUTTON      "Choose Indicator Color...", IDC_ACCENT_COLOR_BTN, 14, 230, 150, 14
+    PUSHBUTTON      "Choose Indicator Color...", IDC_ACCENT_COLOR_BTN, 14, 262, 150, 14
 
-    GROUPBOX        "Auto-hide", -1, 6, 272, 258, 120
+    GROUPBOX        "Auto-hide && Reveal Strip", -1, 6, 306, 258, 176
 
     CONTROL         "Auto-hide taskbar", IDC_AUTOHIDE_CHECK, "BUTTON",
-                    BS_AUTOCHECKBOX | WS_TABSTOP, 14, 286, 150, 10
+                    BS_AUTOCHECKBOX | WS_TABSTOP, 14, 320, 150, 10
 
-    LTEXT           "Reveal strip width (px):", -1, 14, 302, 110, 8
-    EDITTEXT        IDC_REVEAL_WIDTH, 128, 300, 40, 12, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "Reveal strip height (px):", -1, 14, 336, 110, 8
+    EDITTEXT        IDC_REVEAL_WIDTH, 128, 334, 40, 12, ES_AUTOHSCROLL | ES_NUMBER
     CONTROL         "", IDC_REVEAL_WIDTH_SPIN, "msctls_updown32",
-                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS, 168, 300, 11, 12
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS, 168, 334, 11, 12
 
-    LTEXT           "Reveal strip alignment:", -1, 14, 318, 110, 8
-    COMBOBOX        IDC_REVEAL_ALIGN, 128, 316, 100, 60,
+    LTEXT           "Reveal strip width (px):", -1, 14, 352, 110, 8
+    EDITTEXT        IDC_REVEAL_SPAN, 128, 350, 40, 12, ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "", IDC_REVEAL_SPAN_SPIN, "msctls_updown32",
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS, 168, 350, 11, 12
+
+    LTEXT           "Reveal strip alignment:", -1, 14, 368, 110, 8
+    COMBOBOX        IDC_REVEAL_ALIGN, 128, 366, 100, 60,
                     CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT           "Auto-hide delay before hiding:", -1, 14, 336, 140, 8
-    CONTROL         "", IDC_AUTOHIDE_DELAY_SLIDER, "msctls_trackbar32",
-                    TBS_AUTOTICKS | WS_TABSTOP, 14, 348, 154, 16
+    PUSHBUTTON      "Choose Reveal Strip Color...", IDC_REVEAL_COLOR_BTN, 14, 384, 150, 14
 
-    DEFPUSHBUTTON   "OK", IDOK, 148, 398, 36, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 188, 398, 36, 14
-    PUSHBUTTON      "Apply", IDC_APPLY, 228, 398, 36, 14
+    LTEXT           "Reveal strip transparency (0 = invisible):", -1, 14, 402, 230, 8
+    CONTROL         "", IDC_REVEAL_OPACITY_SLIDER, "msctls_trackbar32",
+                    TBS_AUTOTICKS | WS_TABSTOP, 14, 412, 154, 16
+
+    LTEXT           "Auto-hide delay before hiding:", -1, 14, 432, 150, 8
+    CONTROL         "", IDC_AUTOHIDE_DELAY_SLIDER, "msctls_trackbar32",
+                    TBS_AUTOTICKS | WS_TABSTOP, 14, 444, 154, 16
+
+    DEFPUSHBUTTON   "OK", IDOK, 148, 492, 36, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 188, 492, 36, 14
+    PUSHBUTTON      "Apply", IDC_APPLY, 228, 492, 36, 14
 END
 
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
