@@ -1,104 +1,98 @@
-# Custom explorer.exe — full picture
+# Custom explorer.exe for Winlator — build and install guide
 
-## 1. What I found analysing your uploaded files
+## 0. Read this first
 
-Your `Makefile.in` says `explorer.exe` is built from exactly these sources:
-`appbar.c`, `desktop.c`, `explorer.c`, `explorer.rc`, `startmenu.c`, `systray.c`
-(plus the shared header `explorer_private.h`, `resource.h`, and `explorer.manifest`).
-You uploaded all of them. **Nothing from the `programs/explorer` directory is
-missing** for a standard build.
+**None of this code has been compiled or run.** The sandbox I work in has no mingw-w64 and no Wine
+headers, so the most I could do was a stub-header check that catches typos, undeclared variables and
+wrong struct-member names in the new files (it passed). Real compiler errors against Wine's headers
+are still possible. The workflow below uploads the full build log, so if anything fails, paste me
+`build.log` and I can fix the exact line instead of guessing.
 
-What that source actually implements, today: a minimal but functional
-Win32 taskbar + systray + appbar-docking protocol + a bare-bones Start menu.
-It does **not** implement: a Windows-10-style Start panel, pinned tiles,
-search, drag-reorder taskbar buttons, a settings UI, or a file manager.
-Those are new features, not configuration toggles — which is why I've been
-building them one at a time rather than all at once.
-
-## 2. What I've added so far (one feature, fully scoped)
-
-Taskbar height (drag to resize), auto-hide, and an adjustable reveal strip
-(width + left/center/right alignment), plus a right-click "Taskbar
-settings..." dialog to control them. Details, registry keys used, and known
-limitations are in `TASKBAR_SETTINGS_NOTES.md` from earlier in this
-conversation — still accurate, included again here for completeness.
-
-**I have not been able to compile or run any of this.** My environment has
-no network access and no Wine build toolchain, so I cannot verify it builds
-clean. Treat it as a well-reasoned draft that needs a real build to confirm.
-
-## 3. The complete file set for `overlay/programs/explorer/`
+## 1. What is in this bundle
 
 ```
+.github/workflows/build.yml        <- replaces your current workflow (same pipeline + safety checks)
+install_custom_explorer.bat        <- run inside Wine's cmd to install (or restore) explorer.exe
 overlay/programs/explorer/
-├── appbar.c              (unchanged — your original)
-├── desktop.c             (unchanged — your original)
-├── explorer.c            (unchanged — your original)
-├── explorer.manifest     (unchanged — your original)
-├── explorer.rc           (changed — new dialog + strings added)
-├── explorer_private.h    (changed — 3 new extern declarations)
-├── Makefile.in           (changed — added settingswnd.c)
-├── resource.h            (changed — new IDs added)
-├── settingswnd.c         (new — the settings dialog)
-└── startmenu.c           (unchanged — your original)
+    appbar.c            unchanged (your original)
+    desktop.c           unchanged (your original)
+    explorer.c          unchanged (your original) - the file manager window
+    explorer.manifest   unchanged
+    explorer.rc         changed   - removed the old settings dialog, added a search-box string
+    explorer_private.h  changed   - shared declarations + the settings structure
+    resource.h          changed   - menu command IDs, string IDs
+    Makefile.in         changed   - SOURCES now lists the new files
+    systray.c           changed   - tray-icon code kept; taskbar buttons now live in taskbar.c
+    startmenu.c         changed   - opens the Start panel; classic menu kept as a fallback
+    settings.c          NEW       - settings, registry, pins/tiles lists, window-colour theme
+    uiutil.c            NEW       - DIB canvas, blur, icons, image loading, glyphs, dialogs
+    taskbar.c           NEW       - the whole taskbar (layout, drawing, mouse, auto-hide, clock...)
+    startpanel.c        NEW       - Windows 10 style Start panel
+    settingswnd.c       REWRITTEN - tabbed settings window (live preview)
 ```
 
-All 10 files are in this bundle, already in that folder structure — copy the
-whole `overlay/` folder into your repo root as-is.
+Documentation: `TASKBAR_SETTINGS_NOTES.md` (every option + registry keys), `TASKBAR_WIN10_LOOK_NOTES.md`
+(how the taskbar is drawn), `START_PANEL_NOTES.md`, `FILE_MANAGER_NOTES.md`.
 
-## 4. The build pipeline — and an important caveat
+## 2. Files I still do NOT need
 
-Your own repo's README (from `Explorer.exe-Custom`) describes a GitHub
-Actions workflow that already does this successfully: clones Wine, overlays
-your files, cross-builds 32+64-bit PE binaries, verifies the Wine builtin
-signature, and gives you `explorer_x86_64.exe` / `explorer_i386.exe` as a
-downloadable artifact.
+Your upload of the `programs/explorer` sources was complete: `Makefile.in` lists exactly
+appbar, desktop, explorer, startmenu, systray (+ rc and manifest) and all of them are here. No other
+files are required to build explorer.exe.
 
-**I cannot read that workflow file** — GitHub blocks automated crawling of
-repo contents for me, so I've never actually seen its contents, only your
-description of what it does.
+## 3. Build it on GitHub (phone-friendly)
 
-Because of that, `.github/workflows/build-explorer.yml` in this bundle is a
-**best-effort workflow I wrote from general Wine build knowledge, not a copy
-of your working one.** If you already have a working workflow:
+1. In your repo, replace `overlay/programs/explorer/` with the folder from this bundle (every file,
+   including the 5 new `.c` files — the workflow's first step fails early if a file listed in
+   `Makefile.in` is missing).
+2. Replace `.github/workflows/build.yml` with the one in this bundle.
+   If you prefer to keep your own workflow, you only need its clone/overlay/configure/make steps to
+   stay as they are: nothing new is required from the build environment (no extra apt packages, no
+   new configure flags, no new import libraries).
+3. Commit. The workflow runs on pushes touching `overlay/**`, or start it from **Actions → Build
+   custom explorer.exe → Run workflow**.
+4. When it finishes:
+   * **Success** → download the artifact **explorer-exe** (`explorer_i386.exe`,
+     `explorer_x86_64.exe`).
+   * **Failure** → download **build-logs**, open `build.log`, and send me the red `error:` lines.
 
-- **Keep it.** Don't overwrite it with this one.
-- Just add this to the end of its build job, so failures are always easy to
-  retrieve:
-  ```yaml
-  - name: Upload build log
-    if: always()
-    uses: actions/upload-artifact@v4
-    with:
-      name: build-log
-      path: build.log
-  ```
-  (adjust `build.log` to whatever file your build step already writes to,
-  or add `2>&1 | tee build.log` to that step if it doesn't write one yet).
+Notes on the workflow: the build runs in parallel and, if it fails, is re-run serially so the first
+real error is at the end of `build.log`. It also warns (does not fail) if a built file lacks the
+"Wine builtin DLL" marker.
 
-If you **don't** have a working workflow yet, use the one in this bundle as
-a starting point — but expect to iterate on it against a real error log.
+## 4. Install on Winlator
 
-## 5. Step by step
+1. Copy `explorer_i386.exe`, `explorer_x86_64.exe` and `install_custom_explorer.bat` into one folder
+   on the container's drive (for example `C:\explorer-install\`).
+2. Open Winlator's **cmd / Run command** and run:
+   ```
+   cd C:\explorer-install
+   install_custom_explorer.bat
+   ```
+3. **Restart the container** (stop it and start it again). The script deliberately does *not* kill
+   the running explorer, because that would close the window the script is running in.
+4. To go back to the original files at any time:
+   ```
+   install_custom_explorer.bat restore
+   ```
 
-1. Copy this bundle's `overlay/` folder into your repo root (replacing
-   whatever's currently in `overlay/programs/explorer/`).
-2. Either keep your existing workflow (preferred) or add
-   `.github/workflows/build-explorer.yml` from this bundle if you don't
-   have one.
-3. Commit, then check the **Actions** tab (trigger manually if it doesn't
-   run automatically — this one triggers on push to `overlay/**` or on
-   manual "Run workflow").
-4. **If it fails**: open the failed job, download the `build-logs` artifact
-   (or the `build-log` one if you used your existing workflow + the
-   snippet above), and paste the actual error text back here. That's the
-   one thing that turns guessing into fixing.
-5. **If it succeeds**: download the `explorer-exe` artifact, install it
-   into Winlator's `C:\windows`, `system32`, and `syswow64` (keeping
-   `.orig` backups), and test: does it launch without crashing, does
-   drag-resizing the taskbar's top edge work, does right-click → "Taskbar
-   settings..." open the dialog, does auto-hide collapse/reveal correctly.
+The script patches `C:\windows\explorer.exe`, `system32`, `syswow64` and every `explorer.exe` it
+finds under `Z:\opt\wine\lib` (and a few other Wine library roots), choosing the 32- or 64-bit build
+by the folder name, and backs each original up once as `explorer.exe.orig`.
 
-I'm not able to guarantee a first-try clean build for something this size —
-real compiler/linker feedback is what the next round of fixes will be based
-on. Send it my way as soon as you have it.
+## 5. First-launch checklist
+
+* Taskbar appears at the bottom, dark, with a 9-square Start button and a File Explorer shortcut.
+* Click Start → the Start panel opens (power bar, search box, app list, tiles).
+* Right-click empty taskbar space → quick toggles, position submenu, **Taskbar settings...**
+* Drag the taskbar's inner edge to resize it; drag a taskbar button to reorder it.
+
+## 6. If something goes wrong
+
+* **Taskbar looks wrong after changing settings** — reset the settings:
+  `reg delete "HKCU\Software\Wine\Explorer\Taskbar" /f` (in Wine's cmd), then restart the container.
+* **Explorer crashes at startup** — run `install_custom_explorer.bat restore`, then send me the
+  Wine log (`WINEDEBUG=err+all,warn+explorer` if you can set it in Winlator) together with what you
+  were doing.
+* **Start panel never opens** — tick *Use the classic Start menu* in Settings → Start (or set
+  `ClassicStart` = 1 in the registry key above) while we investigate.

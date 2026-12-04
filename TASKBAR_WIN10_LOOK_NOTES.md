@@ -1,41 +1,31 @@
-# Taskbar Windows-10 visual redesign — what changed
+# How the taskbar is drawn
 
-Only `systray.c` changed for this. Nothing else was touched.
+`systray.c` now only handles the tray-icon protocol (Shell_NotifyIcon, balloons). Everything visible
+on the bar is in `taskbar.c`, painted by us into one off-screen 32-bit bitmap per repaint:
 
-## What was already there
-The running-app buttons were already owner-drawn (`BS_OWNERDRAW` +
-`WM_DRAWITEM`) and already showed **icon + title** via `DrawCaptionTempW` —
-that part of your request was already implemented before this change.
+1. **Cached background** (rebuilt only when size, style, colour, transparency or wallpaper change)
+   * solid: the style/custom colour;
+   * transparent: a snapshot of the wallpaper under the bar (via `PaintDesktop` into a memory DC)
+     blended with the colour at the chosen transparency;
+   * **liquid glass**: the same snapshot is box-blurred first, tinted (at least 35 % see-through, so
+     the effect is always visible), then given a soft highlight falling from the inner edge, a 1 px
+     bright specular line on that edge and a thin dark rim on the screen edge;
+   * classic style adds a white top highlight; other styles a faint 1 px inner border.
+2. **Overlays** blended by hand: hover / pressed / active fills in the text colour at low alpha,
+   the Start logo, the separator, the running-app lines, the show-desktop strip.
+3. **Icons and text** drawn with GDI (Segoe UI if installed, otherwise the system message font).
 
-## What this change actually does
-Replaced the classic 3D push-button look (`DrawFrameControl` raised/sunken
-frame, light `COLOR_WINDOW` background) with a flat Windows-10-style render:
+Why by hand: no msimg32 (AlphaBlend), no layered windows. Both are unreliable on some Wine display
+drivers; plain DIB sections work everywhere. Tray icons stay real child windows and erase themselves
+from the cached background so they sit correctly on glass/transparent bars.
 
-- **Taskbar background**: solid dark (`RGB(32,32,32)`) instead of the
-  default light window color.
-- **Running-app buttons**: flat fill, no 3D border. The **active/foreground**
-  window's button gets a lighter flat highlight plus a thin accent-blue
-  (`RGB(0,120,215)`) underline along its bottom edge — the same "this one's
-  running and focused" indicator Windows 10 uses. A pressed/clicking button
-  gets a slightly lighter fill than that, for click feedback.
-- **Icon + title text**: now drawn manually (icon via `WM_GETICON` /
-  `GetClassLongPtrW` fallback, title via `GetWindowTextW`) in white, with
-  ellipsis truncation (`DT_END_ELLIPSIS`) when a button is narrow. This
-  replaced `DrawCaptionTempW`'s automatic text color, which assumes a light
-  3D button-face background and would have drawn dark, unreadable text on
-  the new dark background — this was a real correctness fix, not just a
-  style swap.
-- **Start button**: now icon-only, centered (no "Start" text), matching
-  the Windows 10 Start button. The taskbar-settings height/auto-hide
-  feature from earlier is unaffected by this.
+**Running-app line**: drawn on the screen-edge side of each button. Active window = the configured
+length; other running windows = half of it. Colour per app: dominant colour of its icon (computed by
+rendering the icon on black and on white to recover alpha), a stable random colour, or one custom colour.
 
-## Known limitations
-- No hover highlight on mouse-over (Windows 10 lightens a button slightly
-  under the cursor). Doing that correctly needs per-button
-  `TrackMouseEvent`/mouse-enter-leave tracking, which doesn't exist yet in
-  this codebase — left out to keep this patch to one file, one concern.
-- No window grouping/jump lists/thumbnail previews — those are much larger
-  features in their own right, not attempted here.
-- Colors are fixed (Windows 10's default dark theme values), not tied to
-  system accent color or light/dark theme — a real accent-color setting
-  would be a reasonable follow-up once this is confirmed working.
+**Window title bars**: Wine draws non-client areas itself, so the *Windows* tab only changes the
+system colours (flat white / dark / accent, no gradient, flat 3D-face grey). Button shapes and
+caption height are unchanged.
+
+Limitations: glass blurs the wallpaper, not windows behind the bar; no hover animation; fixed Win10
+metrics (not tied to Windows' own accent/theme settings).
