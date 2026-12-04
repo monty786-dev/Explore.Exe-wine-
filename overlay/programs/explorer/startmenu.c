@@ -98,7 +98,7 @@ static BOOL spawn_explorer_window(const WCHAR *args)
 }
 
 /* opens the native file-manager window for the given folder path */
-static void open_file_manager(const WCHAR *path)
+void open_file_manager(const WCHAR *path)
 {
     WCHAR args[MAX_PATH + 16];
 
@@ -625,6 +625,10 @@ void do_startmenu(HWND hwnd)
     HICON hicon = NULL;
     WCHAR label[64];
 
+    /* Windows 10 style start panel first; classic popup menu only as a fallback
+     * (or when "classic start menu" is selected in the settings) */
+    if (show_start_panel(hwnd)) return;
+
     destroy_menus();
 
     TRACE( "creating start menu\n" );
@@ -705,15 +709,28 @@ void do_startmenu(HWND hwnd)
     mi.dwStyle = MNS_NOTIFYBYPOS|MNS_CHECKORBMP;
     SetMenuInfo(root_menu.menuhandle, &mi);
 
-    GetWindowRect(hwnd, &rc);
-
-    tpm.cbSize = sizeof(tpm);
-    tpm.rcExclude = rc;
-
-    if (!TrackPopupMenuEx(root_menu.menuhandle,
-        TPM_LEFTALIGN|TPM_BOTTOMALIGN|TPM_VERTICAL,
-        rc.left, rc.top, hwnd, &tpm))
     {
-        ERR( "couldn't display menu\n" );
+        UINT flags;
+        int x, y;
+
+        if (!taskbar_get_start_rect(&rc)) GetWindowRect(hwnd, &rc);
+
+        switch (tb_cfg.edge)
+        {
+        case TB_EDGE_TOP:   flags = TPM_LEFTALIGN|TPM_TOPALIGN|TPM_VERTICAL;  x = rc.left;  y = rc.bottom; break;
+        case TB_EDGE_LEFT:  flags = TPM_LEFTALIGN|TPM_TOPALIGN|TPM_HORIZONTAL; x = rc.right; y = rc.top;    break;
+        case TB_EDGE_RIGHT: flags = TPM_RIGHTALIGN|TPM_TOPALIGN|TPM_HORIZONTAL; x = rc.left; y = rc.top;    break;
+        default:            flags = TPM_LEFTALIGN|TPM_BOTTOMALIGN|TPM_VERTICAL; x = rc.left;  y = rc.top;    break;
+        }
+
+        tpm.cbSize = sizeof(tpm);
+        tpm.rcExclude = rc;
+
+        taskbar_set_menu_active(TRUE);
+        if (!TrackPopupMenuEx(root_menu.menuhandle, flags, x, y, hwnd, &tpm))
+        {
+            ERR( "couldn't display menu\n" );
+        }
+        taskbar_set_menu_active(FALSE);
     }
 }

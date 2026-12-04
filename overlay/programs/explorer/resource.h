@@ -31,32 +31,42 @@
 #define IDS_TASKBAR_SETTINGS_MENU 8
 #define IDS_TASKBAR_SETTINGS_TITLE 9
 #define IDS_FILE_EXPLORER_LABEL 10
+#define IDS_SEARCH_HINT 11
 
-/* taskbar settings dialog */
-#define IDD_TASKBAR_SETTINGS      100
-
-#define IDC_TASKBAR_HEIGHT        1001
-#define IDC_TASKBAR_HEIGHT_SPIN   1002
-#define IDC_AUTOHIDE_CHECK        1003
-#define IDC_REVEAL_WIDTH          1004
-#define IDC_REVEAL_WIDTH_SPIN     1005
-#define IDC_REVEAL_ALIGN          1006
-#define IDC_APPLY                 1007
-#define IDC_ALWAYSONTOP_CHECK     1008
-#define IDC_SHOW_ICONTITLE        1009
-#define IDC_SHOW_ICONONLY         1010
-#define IDC_TASKBAR_COLOR_BTN     1011
-#define IDC_RESET_BTN             1012
-#define IDC_START_ICON_PREVIEW    1013
-#define IDC_START_ICON_BROWSE_BTN 1014
-#define IDC_START_ICON_RESET_BTN  1015
-#define IDC_TRANSPARENCY_SLIDER   1016
-#define IDC_ACCENT_THICKNESS_SLIDER 1017
-#define IDC_ACCENT_COLOR_MODE     1018
-#define IDC_ACCENT_COLOR_BTN      1019
-#define IDC_AUTOHIDE_DELAY_SLIDER 1020
-
-/* taskbar context menu command */
+/* taskbar context-menu commands (taskbar.c) */
 #define ID_TASKBAR_SETTINGS_CMD   2001
+#define ID_TB_SETTINGS            ID_TASKBAR_SETTINGS_CMD
+#define ID_TB_AUTOHIDE            2002
+#define ID_TB_TITLES              2003
+#define ID_TB_ALWAYSTOP           2004
+#define ID_TB_SHOWDESK            2005
+#define ID_TB_TASKMGR             2006
+#define ID_TB_CLOCKSET            2007
+/* keep in the same order as the TB_EDGE_* enum: bottom, top, left, right */
+#define ID_TB_POS_BOTTOM          2010
+#define ID_TB_POS_TOP             2011
+#define ID_TB_POS_LEFT            2012
+#define ID_TB_POS_RIGHT           2013
+#define ID_START_EXPLORER         2020
+#define ID_START_CONTROL          2021
+#define ID_APP_RESTORE            2100
+#define ID_APP_MINIMIZE           2101
+#define ID_APP_MAXIMIZE           2102
+#define ID_APP_CLOSE              2103
+#define ID_APP_PIN                2104
+#define ID_PIN_OPEN               2110
+#define ID_PIN_UNPIN              2111
+
+/* start panel context-menu commands (startpanel.c) */
+#define ID_SP_OPEN                2200
+#define ID_SP_PIN_START           2201
+#define ID_SP_PIN_TASKBAR         2202
+#define ID_SP_UNPIN_START         2203
+#define ID_SP_TILE_MEDIUM         2204
+#define ID_SP_TILE_WIDE           2205
+#define ID_SP_MOVE_EARLIER        2206
+#define ID_SP_MOVE_LATER          2207
+#define ID_SP_SHUTDOWN            2208
+#define ID_SP_SETTINGS            2209
 
 #endif
