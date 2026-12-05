@@ -12,11 +12,12 @@ are still possible. The workflow below uploads the full build log, so if anythin
 
 ```
 .github/workflows/build.yml        <- replaces your current workflow (same pipeline + safety checks)
-install_custom_explorer.bat        <- run inside Wine's cmd to install (or restore) explorer.exe
+setup/setup_explorer.c + .rc       <- source of setup_explorer.exe (built by the workflow, embeds both explorers)
+install_custom_explorer.bat        <- older script alternative to setup_explorer.exe
 overlay/programs/explorer/
     appbar.c            unchanged (your original)
     desktop.c           unchanged (your original)
-    explorer.c          unchanged (your original) - the file manager window
+    explorer.c          changed   - file manager: command row, status bar, shortcuts (see FILE_MANAGER_NOTES.md)
     explorer.manifest   unchanged
     explorer.rc         changed   - removed the old settings dialog, added a search-box string
     explorer_private.h  changed   - shared declarations + the settings structure
@@ -30,6 +31,8 @@ overlay/programs/explorer/
     startpanel.c        NEW       - Windows 10 style Start panel
     settingswnd.c       REWRITTEN - tabbed settings window (live preview)
 ```
+
+`explorer.c` is now **changed** too (file-manager upgrade, see FILE_MANAGER_NOTES.md).
 
 Documentation: `TASKBAR_SETTINGS_NOTES.md` (every option + registry keys), `TASKBAR_WIN10_LOOK_NOTES.md`
 (how the taskbar is drawn), `START_PANEL_NOTES.md`, `FILE_MANAGER_NOTES.md`.
@@ -62,23 +65,27 @@ real error is at the end of `build.log`. It also warns (does not fail) if a buil
 
 ## 4. Install on Winlator
 
-1. Copy `explorer_i386.exe`, `explorer_x86_64.exe` and `install_custom_explorer.bat` into one folder
-   on the container's drive (for example `C:\explorer-install\`).
-2. Open Winlator's **cmd / Run command** and run:
-   ```
-   cd C:\explorer-install
-   install_custom_explorer.bat
-   ```
-3. **Restart the container** (stop it and start it again). The script deliberately does *not* kill
-   the running explorer, because that would close the window the script is running in.
-4. To go back to the original files at any time:
-   ```
-   install_custom_explorer.bat restore
-   ```
+**Easiest: `setup_explorer.exe`** (from the `explorer-exe` artifact; it contains both explorer builds).
 
-The script patches `C:\windows\explorer.exe`, `system32`, `syswow64` and every `explorer.exe` it
-finds under `Z:\opt\wine\lib` (and a few other Wine library roots), choosing the 32- or 64-bit build
-by the folder name, and backs each original up once as `explorer.exe.orig`.
+1. Copy `setup_explorer.exe` into the container (for example `C:\`) and run it from Winlator.
+   (`setup_explorer_x86.exe` is the 32-bit twin for a plain 32-bit prefix.)
+2. Press **Install custom explorer**, confirm, then **restart the container**.
+3. **Restore original** puts every `explorer.exe.orig` back; **Reset settings** deletes the saved
+   taskbar/Start settings. A log is written to `setup_explorer.log` next to the program.
+4. Silent use: `setup_explorer.exe /install`, `/restore` or `/reset` (exit code 0 = success).
+
+What setup does for safety: refuses to run outside Wine, checks that each embedded file is a valid PE
+of the right architecture, backs each original up once, writes `explorer.exe.new` and renames it over the
+target (the running explorer is never half-written), verifies sizes, and detects 32/64-bit prefixes.
+It patches `C:\windows`, `system32`, `syswow64` and every `explorer.exe` found under `Z:\opt\wine\lib`.
+
+**Crash protection inside explorer itself:** explorer marks "starting" in the registry and clears the
+mark after the taskbar has been up for 6 seconds. If a start never gets that far (crash or kill), the
+next start comes up with safe settings: glass, transparency, window theme, custom start image and
+auto-hide off, classic Start menu on, bar back at the bottom. Pins and tiles are kept. (Stopping the
+container within the first 6 seconds also counts as a failed start.)
+
+`install_custom_explorer.bat` still works if you prefer a script (`... restore` to undo).
 
 ## 5. First-launch checklist
 
@@ -86,6 +93,8 @@ by the folder name, and backs each original up once as `explorer.exe.orig`.
 * Click Start → the Start panel opens (power bar, search box, app list, tiles).
 * Right-click empty taskbar space → quick toggles, position submenu, **Taskbar settings...**
 * Drag the taskbar's inner edge to resize it; drag a taskbar button to reorder it.
+* Open File Explorer from the taskbar: command row (Back / Forward / Up / Refresh / New folder / View),
+  status bar with item and selection counts.
 
 ## 6. If something goes wrong
 
