@@ -32,12 +32,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Same source as the build that already worked for you.
-  # To build against the Winlator tree instead, use:
-  #   WINE_REPO: https://github.com/brunodev85/wine-10.10-custom.git
-  #   WINE_REF:  main
-  WINE_REPO: https://gitlab.winehq.org/wine/wine.git
-  WINE_REF: wine-10.10
+  # Wine 10.10 custom tree used by Winlator (brunodev85), as chosen for this build.
+  WINE_REPO: https://github.com/brunodev85/wine-10.10-custom.git
+  WINE_REF: main
 
 jobs:
   build:
