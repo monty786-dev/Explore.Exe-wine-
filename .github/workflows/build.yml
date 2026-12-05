@@ -11,6 +11,8 @@
 #      serially so build.log ends with a readable first error.
 #   3. A non-fatal check that the produced files carry the Wine builtin marker.
 #   4. Older runs of the same branch are cancelled when you push again.
+#   5. After explorer.exe is built, setup_explorer.exe (setup/ folder in your repo) is
+#      compiled with mingw and embeds both builds, so one file installs everything.
 #
 # If it fails: open the run, download the "build-logs" artifact and paste the
 # error text back to Claude. build.log is the file that matters.
@@ -22,6 +24,7 @@ on:
   push:
     paths:
       - 'overlay/**'
+      - 'setup/**'
       - '.github/workflows/build.yml'
 
 concurrency:
@@ -29,12 +32,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Same source as the build that already worked for you.
-  # To build against the Winlator tree instead, use:
-  #   WINE_REPO: https://github.com/brunodev85/wine-10.10-custom.git
-  #   WINE_REF:  main
-  WINE_REPO: https://gitlab.winehq.org/wine/wine.git
-  WINE_REF: wine-10.10
+  # Wine 10.10 custom tree used by Winlator (brunodev85), as chosen for this build.
+  WINE_REPO: https://github.com/brunodev85/wine-10.10-custom.git
+  WINE_REF: main
 
 jobs:
   build:
@@ -60,6 +60,7 @@ jobs:
           for f in *.c; do
             grep -q "$f" Makefile.in || echo "::warning::$f is in the overlay but not listed in Makefile.in, so it will NOT be built"
           done
+          [ -f ../../../setup/setup_explorer.c ] || echo "::warning::setup/setup_explorer.c not found - setup_explorer.exe will not be built"
           exit $missing
 
       - name: Install build dependencies
@@ -130,6 +131,27 @@ jobs:
           cp -v wine-src/build-pe/programs/explorer/x86_64-windows/explorer.exe dist/explorer_x86_64.exe
           cp -v overlay-repo/install_custom_explorer.bat dist/ 2>/dev/null || true
           ls -la dist
+
+      # Standalone mingw program (not part of the Wine tree). If it fails, the
+      # explorer.exe artifact is still uploaded.
+      - name: Build setup_explorer.exe (embeds both explorer builds)
+        if: success()
+        continue-on-error: true
+        run: |
+          set -e
+          mkdir -p setup-build
+          cp overlay-repo/setup/setup_explorer.c overlay-repo/setup/setup_explorer.rc setup-build/
+          cp dist/explorer_i386.exe dist/explorer_x86_64.exe setup-build/
+          cd setup-build
+          for arch in x86_64 i686; do
+            tool="$arch-w64-mingw32"
+            "$tool-windres" -O coff -i setup_explorer.rc -o "res_$arch.o"
+            "$tool-gcc" -O2 -Wall -municode -mwindows -o "setup_$arch.exe" setup_explorer.c "res_$arch.o" \
+              -luser32 -ladvapi32 -lkernel32
+          done
+          cp setup_x86_64.exe ../dist/setup_explorer.exe
+          cp setup_i686.exe   ../dist/setup_explorer_x86.exe
+          ls -la ../dist
 
       - name: Check the Wine builtin marker (informational)
         if: success()
