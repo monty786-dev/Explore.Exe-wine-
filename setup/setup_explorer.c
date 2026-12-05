@@ -32,6 +32,8 @@
 
 #define IDR_EXPLORER32   101
 #define IDR_EXPLORER64   102
+#define IDR_FM32         103      /* Files (WinShellFM) 32-bit, optional */
+#define IDR_FM64         104      /* Files (WinShellFM) 64-bit, optional */
 
 #define ID_INSTALL       201
 #define ID_RESTORE       202
@@ -47,6 +49,7 @@ struct target
 {
     WCHAR path[MAX_PATH];
     int   bits;                 /* 32 or 64: which build belongs here */
+    int   fm;                   /* 1: winshellfm.exe is installed next to it too */
 };
 
 static struct target g_targets[MAX_TARGETS];
@@ -188,16 +191,24 @@ static BOOL check_pe( const BYTE *data, DWORD size, WORD machine )
 /* finding the files to replace                                         */
 /* ------------------------------------------------------------------ */
 
-static void add_target( const WCHAR *path, int bits )
+static int add_target( const WCHAR *path, int bits )
 {
     int i;
 
     for (i = 0; i < g_ntargets; i++)
-        if (!lstrcmpiW( g_targets[i].path, path )) return;
-    if (g_ntargets >= MAX_TARGETS) return;
+        if (!lstrcmpiW( g_targets[i].path, path )) return i;
+    if (g_ntargets >= MAX_TARGETS) return -1;
     lstrcpynW( g_targets[g_ntargets].path, path, MAX_PATH );
     g_targets[g_ntargets].bits = bits;
-    g_ntargets++;
+    g_targets[g_ntargets].fm = 0;
+    return g_ntargets++;
+}
+
+static void add_windows_target( const WCHAR *path, int bits )
+{
+    int i = add_target( path, bits );
+
+    if (i >= 0) g_targets[i].fm = 1;       /* the file manager lives next to these three only */
 }
 
 static void classify_and_add( const WCHAR *path )
@@ -257,13 +268,13 @@ static void collect_targets(void)
     g_wow64_prefix = dir_exists( p );
     sys_bits = g_wow64_prefix ? 64 : 32;
 
-    wsprintfW( p, L"%s\\explorer.exe", windir );          add_target( p, sys_bits );
+    wsprintfW( p, L"%s\\explorer.exe", windir );          add_windows_target( p, sys_bits );
     wsprintfW( p, L"%s\\system32\\explorer.exe", windir );
-    if (dir_exists( windir )) add_target( p, sys_bits );
+    if (dir_exists( windir )) add_windows_target( p, sys_bits );
     if (g_wow64_prefix)
     {
         wsprintfW( p, L"%s\\syswow64\\explorer.exe", windir );
-        add_target( p, 32 );
+        add_windows_target( p, 32 );
     }
 
     for (i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
@@ -373,6 +384,77 @@ static void set_booting_flag( DWORD value )
     RegCloseKey( key );
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Files (WinShellFM): the file manager window used by explorer.exe     */
+/* ------------------------------------------------------------------ */
+
+static void fm_path_for( const struct target *t, WCHAR *out )
+{
+    WCHAR *slash;
+
+    lstrcpynW( out, t->path, MAX_PATH );
+    if ((slash = wcsrchr( out, '\\' ))) *slash = 0;
+    lstrcatW( out, L"\\winshellfm.exe" );
+}
+
+static int install_filemanager(void)
+{
+    DWORD s32 = 0, s64 = 0;
+    const BYTE *f32 = get_resource( IDR_FM32, &s32 );
+    const BYTE *f64 = get_resource( IDR_FM64, &s64 );
+    BOOL ok32 = check_pe( f32, s32, IMAGE_FILE_MACHINE_I386 );
+    BOOL ok64 = check_pe( f64, s64, IMAGE_FILE_MACHINE_AMD64 );
+    int i, failed = 0;
+
+    if (!ok32 && !ok64)
+    {
+        say( L"[skip] this setup does not contain Files (winshellfm.exe): explorer keeps its built-in file manager window." );
+        return 0;
+    }
+    say( L"--- Files (winshellfm.exe), the file manager window ---" );
+    for (i = 0; i < g_ntargets; i++)
+    {
+        WCHAR dest[MAX_PATH], staged[MAX_PATH];
+        const BYTE *data = g_targets[i].bits == 64 ? f64 : f32;
+        DWORD size = g_targets[i].bits == 64 ? s64 : s32;
+
+        if (!g_targets[i].fm) continue;
+        if (g_targets[i].bits == 64 ? !ok64 : !ok32)
+        {
+            say( L"[skip] no %d-bit Files build embedded for %s", g_targets[i].bits, g_targets[i].path );
+            continue;
+        }
+        fm_path_for( &g_targets[i], dest );
+        wsprintfW( staged, L"%s.new", dest );
+        if (!write_new_file( staged, data, size ) || !swap_in( dest, staged ) || file_size( dest ) != size)
+        {
+            say( L"[FAIL] could not write %s", dest );
+            DeleteFileW( staged );
+            failed++;
+            continue;
+        }
+        say( L"[ OK ] %s  (%d-bit, %lu bytes)", dest, g_targets[i].bits, size );
+    }
+    return failed;
+}
+
+static void remove_filemanager(void)
+{
+    int i;
+
+    for (i = 0; i < g_ntargets; i++)
+    {
+        WCHAR dest[MAX_PATH];
+
+        if (!g_targets[i].fm) continue;
+        fm_path_for( &g_targets[i], dest );
+        if (!file_exists( dest )) continue;
+        if (DeleteFileW( dest )) say( L"[ OK ] removed %s", dest );
+        else say( L"[skip] could not remove %s (in use? restart the container first)", dest );
+    }
+}
+
 static BOOL environment_ok(void)
 {
     WCHAR ver[64];
@@ -412,6 +494,7 @@ static int do_install(void)
                           g_targets[i].bits == 64 ? size64 : size32 ))
             failed++;
 
+    failed += install_filemanager();
     if (!failed) set_booting_flag( 0 );
     say( failed ? L"Finished with %d problem(s). See above." : L"Done. Restart the Winlator container now.", failed );
     return failed;
@@ -426,6 +509,7 @@ static int do_restore(void)
     collect_targets();
     for (i = 0; i < g_ntargets; i++)
         if (!restore_one( &g_targets[i] )) failed++;
+    remove_filemanager();
     say( failed ? L"Finished with %d problem(s)." : L"Done. Restart the Winlator container now.", failed );
     return failed;
 }
@@ -458,14 +542,16 @@ static void set_fonts( HWND parent )
 static void show_summary(void)
 {
     WCHAR ver[64], text[400];
-    DWORD s32 = 0, s64 = 0;
+    DWORD s32 = 0, s64 = 0, f32 = 0, f64 = 0;
 
     get_resource( IDR_EXPLORER32, &s32 );
     get_resource( IDR_EXPLORER64, &s64 );
+    get_resource( IDR_FM32, &f32 );
+    get_resource( IDR_FM64, &f64 );
     if (running_on_wine( ver, ARRAYSIZE(ver) ))
-        wsprintfW( text, L"Wine %s detected.  Embedded explorer: 32-bit %lu KB, 64-bit %lu KB.\r\n"
+        wsprintfW( text, L"Wine %s detected.  Explorer: 32-bit %lu KB, 64-bit %lu KB.  Files: 32-bit %lu KB, 64-bit %lu KB.\r\n"
                          L"Originals are saved as explorer.exe.orig and can be restored at any time.",
-                   ver, s32 / 1024, s64 / 1024 );
+                   ver, s32 / 1024, s64 / 1024, f32 / 1024, f64 / 1024 );
     else
         lstrcpyW( text, L"Wine was NOT detected - setup will refuse to change anything." );
     SetDlgItemTextW( g_wnd, ID_INFO, text );
