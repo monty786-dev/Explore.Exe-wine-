@@ -12,11 +12,14 @@ are still possible. The workflow below uploads the full build log, so if anythin
 
 ```
 .github/workflows/build.yml        <- replaces your current workflow (same pipeline + safety checks)
-install_custom_explorer.bat        <- run inside Wine's cmd to install (or restore) explorer.exe
+setup/setup_explorer.c + .rc       <- source of setup_explorer.exe (built by the workflow, embeds everything)
+winshellfm/                        <- your Files app, "explorer edition" (winshell_fm.c, app.rc, Makefile, README.md)
+                                      put your app.ico here too (it was not in the files you sent)
+install_custom_explorer.bat        <- older script alternative to setup_explorer.exe
 overlay/programs/explorer/
     appbar.c            unchanged (your original)
     desktop.c           unchanged (your original)
-    explorer.c          unchanged (your original) - the file manager window
+    explorer.c          changed   - launches Files (winshellfm.exe) for folder windows; upgraded built-in window as fallback
     explorer.manifest   unchanged
     explorer.rc         changed   - removed the old settings dialog, added a search-box string
     explorer_private.h  changed   - shared declarations + the settings structure
@@ -31,6 +34,9 @@ overlay/programs/explorer/
     settingswnd.c       REWRITTEN - tabbed settings window (live preview)
 ```
 
+`explorer.c` is now **changed** too: it hands folder windows to Files (see FILES_APP_NOTES.md) and
+keeps an upgraded built-in window as the fallback (see FILE_MANAGER_NOTES.md).
+
 Documentation: `TASKBAR_SETTINGS_NOTES.md` (every option + registry keys), `TASKBAR_WIN10_LOOK_NOTES.md`
 (how the taskbar is drawn), `START_PANEL_NOTES.md`, `FILE_MANAGER_NOTES.md`.
 
@@ -42,7 +48,7 @@ files are required to build explorer.exe.
 
 ## 3. Build it on GitHub (phone-friendly)
 
-1. In your repo, replace `overlay/programs/explorer/` with the folder from this bundle (every file,
+1. In your repo, add the `winshellfm/` and `setup/` folders, and replace `overlay/programs/explorer/` with the folder from this bundle (every file,
    including the 5 new `.c` files — the workflow's first step fails early if a file listed in
    `Makefile.in` is missing).
 2. Replace `.github/workflows/build.yml` with the one in this bundle.
@@ -52,9 +58,12 @@ files are required to build explorer.exe.
 3. Commit. The workflow runs on pushes touching `overlay/**`, or start it from **Actions → Build
    custom explorer.exe → Run workflow**.
 4. When it finishes:
-   * **Success** → download the artifact **explorer-exe** (`explorer_i386.exe`,
-     `explorer_x86_64.exe`).
-   * **Failure** → download **build-logs**, open `build.log`, and send me the red `error:` lines.
+   * **Success** → download the artifact **explorer-exe**: `setup_explorer.exe` (installs everything),
+     the loose `explorer_*.exe` and `winshellfm_*.exe`, and `setup_explorer_x86.exe`.
+   * **Failure** → download **build-logs**: `build.log` is the explorer build, `build_fm_x86.log` /
+     `build_fm_x64.log` are the Files builds. Send me the red `error:` lines of the one that failed.
+     The Files build is allowed to fail on its own: explorer.exe and the setup are still produced
+     and explorer keeps its built-in file manager window.
 
 Notes on the workflow: the build runs in parallel and, if it fails, is re-run serially so the first
 real error is at the end of `build.log`. It also warns (does not fail) if a built file lacks the
@@ -62,23 +71,27 @@ real error is at the end of `build.log`. It also warns (does not fail) if a buil
 
 ## 4. Install on Winlator
 
-1. Copy `explorer_i386.exe`, `explorer_x86_64.exe` and `install_custom_explorer.bat` into one folder
-   on the container's drive (for example `C:\explorer-install\`).
-2. Open Winlator's **cmd / Run command** and run:
-   ```
-   cd C:\explorer-install
-   install_custom_explorer.bat
-   ```
-3. **Restart the container** (stop it and start it again). The script deliberately does *not* kill
-   the running explorer, because that would close the window the script is running in.
-4. To go back to the original files at any time:
-   ```
-   install_custom_explorer.bat restore
-   ```
+**Easiest: `setup_explorer.exe`** (from the `explorer-exe` artifact; it contains both explorer builds).
 
-The script patches `C:\windows\explorer.exe`, `system32`, `syswow64` and every `explorer.exe` it
-finds under `Z:\opt\wine\lib` (and a few other Wine library roots), choosing the 32- or 64-bit build
-by the folder name, and backs each original up once as `explorer.exe.orig`.
+1. Copy `setup_explorer.exe` into the container (for example `C:\`) and run it from Winlator.
+   (`setup_explorer_x86.exe` is the 32-bit twin for a plain 32-bit prefix.)
+2. Press **Install custom explorer**, confirm, then **restart the container**.
+3. **Restore original** puts every `explorer.exe.orig` back; **Reset settings** deletes the saved
+   taskbar/Start settings. A log is written to `setup_explorer.log` next to the program.
+4. Silent use: `setup_explorer.exe /install`, `/restore` or `/reset` (exit code 0 = success).
+
+What setup does for safety: refuses to run outside Wine, checks that each embedded file is a valid PE
+of the right architecture, backs each original up once, writes `explorer.exe.new` and renames it over the
+target (the running explorer is never half-written), verifies sizes, and detects 32/64-bit prefixes.
+It patches `C:\windows`, `system32`, `syswow64` and every `explorer.exe` found under `Z:\opt\wine\lib`.
+
+**Crash protection inside explorer itself:** explorer marks "starting" in the registry and clears the
+mark after the taskbar has been up for 6 seconds. If a start never gets that far (crash or kill), the
+next start comes up with safe settings: glass, transparency, window theme, custom start image and
+auto-hide off, classic Start menu on, bar back at the bottom. Pins and tiles are kept. (Stopping the
+container within the first 6 seconds also counts as a failed start.)
+
+`install_custom_explorer.bat` still works if you prefer a script (`... restore` to undo).
 
 ## 5. First-launch checklist
 
@@ -86,6 +99,9 @@ by the folder name, and backs each original up once as `explorer.exe.orig`.
 * Click Start → the Start panel opens (power bar, search box, app list, tiles).
 * Right-click empty taskbar space → quick toggles, position submenu, **Taskbar settings...**
 * Drag the taskbar's inner edge to resize it; drag a taskbar button to reorder it.
+* Open File Explorer from the taskbar or Start panel: your **Files** app opens (tabs, themes, ribbon, navigation
+  pane...). Its side panel shows only the big icon and properties of the selected item.
+  (If winshellfm.exe is missing, Wine's built-in window opens instead: command row, status bar.)
 
 ## 6. If something goes wrong
 

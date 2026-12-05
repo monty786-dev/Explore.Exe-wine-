@@ -48,6 +48,8 @@ if /i "%~1"=="restore" set "MODE=restore"
 set "SRC_DIR=%~dp0"
 set "SRC_32=%SRC_DIR%explorer_i386.exe"
 set "SRC_64=%SRC_DIR%explorer_x86_64.exe"
+set "SRC_FM32=%SRC_DIR%winshellfm_x86.exe"
+set "SRC_FM64=%SRC_DIR%winshellfm_x64.exe"
 
 set "WINDIR_=%SystemRoot%"
 if not defined WINDIR_ set "WINDIR_=C:\windows"
@@ -84,6 +86,12 @@ echo --- Windows folders ---
 call :do "%WINDIR_%\explorer.exe"            %SYS_ARCH%
 call :do "%WINDIR_%\system32\explorer.exe"   %SYS_ARCH%
 if "%SYS_ARCH%"=="64" call :do "%WINDIR_%\syswow64\explorer.exe" 32
+
+echo.
+echo --- Files (winshellfm.exe, the file manager window) ---
+call :fm "%WINDIR_%\winshellfm.exe"            %SYS_ARCH%
+call :fm "%WINDIR_%\system32\winshellfm.exe"   %SYS_ARCH%
+if "%SYS_ARCH%"=="64" call :fm "%WINDIR_%\syswow64\winshellfm.exe" 32
 
 echo.
 echo --- Wine library folders (builtin copies) ---
@@ -130,6 +138,40 @@ goto :eof
 :classify_32
 set /a N_FOUND+=1
 call :do "!P!" 32
+goto :eof
+
+
+rem ---- :fm "<target winshellfm.exe>" <32|64> -- install (or remove) the file manager next to explorer.exe ----
+:fm
+set "T=%~1"
+set "A=%~2"
+if "%A%"=="64" (set "S=%SRC_FM64%") else (set "S=%SRC_FM32%")
+if /i "%MODE%"=="restore" goto :fm_remove
+if not exist "%~dp1" goto :eof
+if not exist "%S%" goto :fm_nosrc
+copy /y "%S%" "%T%.new" >nul 2>&1
+if errorlevel 1 goto :fm_fail
+move /y "%T%.new" "%T%" >nul 2>&1
+if not errorlevel 1 goto :fm_ok
+copy /y "%S%" "%T%" >nul 2>&1
+if errorlevel 1 goto :fm_fail
+if exist "%T%.new" del /f /q "%T%.new" >nul 2>&1
+:fm_ok
+echo [OK]   %T%
+set /a N_OK+=1
+goto :eof
+:fm_fail
+echo [FAIL] could not write %T%
+if exist "%T%.new" del /f /q "%T%.new" >nul 2>&1
+set /a N_FAIL+=1
+goto :eof
+:fm_nosrc
+echo [skip] %~nx1: no winshellfm_x86.exe / winshellfm_x64.exe next to this script, explorer keeps its built-in file manager
+goto :eof
+:fm_remove
+if not exist "%T%" goto :eof
+del /f /q "%T%" >nul 2>&1
+if not exist "%T%" echo [OK]   removed %T%
 goto :eof
 
 

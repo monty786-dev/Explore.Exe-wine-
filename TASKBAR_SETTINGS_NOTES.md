@@ -10,7 +10,7 @@ Every control applies and saves immediately (sliders give a live preview).
 | **Taskbar** | Position (bottom / top / left / right) · height (width when vertical) 24–128 px · length 30–100 % of the screen edge · bar placement on the edge (start / center / end) · icon alignment inside the bar (start / center / end) · always on top (above maximized / full-screen windows) · auto-hide · hide-again delay 0–30 s · reveal bar on/off, thickness 1–12 px, length 5–100 %, position, colour |
 | **Appearance** | Style (Windows 10 dark / light / accent colour / classic) · custom taskbar colour · transparency 0–90 % · liquid glass + blur 1–12 px · accent colour · show titles (icon + title) or icon only · show clock / date / show-desktop button / tray · separator line (none / thin / medium / bold) · running-app line colour (from app icon / random per app / custom) · line thickness 1–6 px · line length 10–100 % (100 % = whole button, icon and title) |
 | **Clock** | Time zone (India IST UTC+5:30 default / system / UTC / custom offset) · 24-hour · seconds · date format (5 choices) |
-| **Start** | Start-button image (.ico .bmp .png .jpg .gif) or default nine squares · classic Start menu |
+| **Start** | Start-button image (.ico .bmp .png .jpg .gif) or default nine squares · classic Start menu · use Wine's built-in File Explorer instead of Files |
 | **Windows** | Window title bars/frames: system default / Windows 10 light / dark / accent |
 | **Pinned** | Add/remove taskbar shortcuts and Start tiles |
 
@@ -47,7 +47,9 @@ DWORD values unless noted. Delete the key to reset everything.
 `GlassBlur` · `Accent` · `IndicatorMode` 0 icon/1 random/2 custom · `IndicatorColor` ·
 `IndicatorThickness` · `IndicatorLength` · `StartImage` (string) · `ClockZone` 0 India/1 system/2 UTC/
 3 custom · `ClockOffsetMinutes` (signed) · `Clock24h` · `ClockSeconds` · `DateFormat` 0–4 ·
-`ClassicStart` · `WindowTheme` 0–3 · `PinsInitialized` · `TilesInitialized`.
+`ClassicStart` · `BuiltinFileManager` (1 = never use Files, always Wine's built-in window) ·
+`FileManagerPath` (string, optional: full path of the Files exe to use instead of the installed one) ·
+`WindowTheme` 0–3 · `PinsInitialized` · `TilesInitialized` · `Booting` (crash guard, managed by explorer).
 Subkeys: `Pinned` (values `0`,`1`... = paths) and `Tiles` (values `0`,`1`... = `<0|1>|<path>`,
 1 = wide tile).
 
