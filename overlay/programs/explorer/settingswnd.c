@@ -399,6 +399,14 @@ static void build_start_page( int p, int y )
              SS_LEFT, S( 24 ), y, S( 500 ), row_h * 2, 0 );
     y += row_h * 2 + S( 10 );
     row_check( p, y, L"Use the classic Start menu instead of the Start panel", &tb_cfg.classic_start );
+    y += row_h * 2;
+    add_label( p, L"File manager", y );
+    y += row_h;
+    row_check( p, y, L"Use Wine's built-in File Explorer window instead of Files (WinShellFM)", &tb_cfg.builtin_fm );
+    y += row_h;
+    add_ctl( p, L"STATIC", L"Folders opened from the taskbar, the Start panel or by double-clicking open in Files "
+             L"(winshellfm.exe, installed next to explorer.exe by setup_explorer.exe). If it is missing or fails to "
+             L"start, the built-in window is used automatically.", SS_LEFT, S( 24 ), y, S( 500 ), row_h * 3, 0 );
 }
 
 static void build_windows_page( int p, int y )

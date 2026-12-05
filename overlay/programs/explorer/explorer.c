@@ -1145,6 +1145,145 @@ static void parse_command_line(LPWSTR commandline,parameters_struct *parameters)
     }
 }
 
+/* ---------------------------------------------------------------------------
+ * Files (WinShellFM) integration.
+ *
+ * When explorer.exe is started as a file manager (no /desktop option), the folder
+ * window is shown by winshellfm.exe, a separate program installed next to explorer.exe
+ * by setup_explorer.exe. explorer.exe forwards the folder (or the file to select) to it.
+ * If winshellfm.exe is missing, the setting "BuiltinFileManager" is on, or it fails to
+ * start, the built-in window below is used exactly as before - so a problem in the
+ * file manager can never leave you without one.
+ * ------------------------------------------------------------------------- */
+
+#define FM_SETTINGS_KEY L"Software\\Wine\\Explorer\\Taskbar"
+
+static BOOL fm_builtin_forced(WCHAR *override, DWORD cch)
+{
+    HKEY key;
+    DWORD type, size, value = 0;
+    BOOL forced = FALSE;
+
+    override[0] = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, FM_SETTINGS_KEY, 0, KEY_READ, &key)) return FALSE;
+
+    size = sizeof(value);
+    if (!RegQueryValueExW(key, L"BuiltinFileManager", NULL, &type, (BYTE *)&value, &size) && type == REG_DWORD)
+        forced = value != 0;
+
+    size = (cch - 1) * sizeof(WCHAR);
+    if (!RegQueryValueExW(key, L"FileManagerPath", NULL, &type, (BYTE *)override, &size) && type == REG_SZ)
+        override[size / sizeof(WCHAR)] = 0;
+    else
+        override[0] = 0;
+    RegCloseKey(key);
+    return forced;
+}
+
+static BOOL fm_try_file(const WCHAR *dir, const WCHAR *name, WCHAR *out)
+{
+    DWORD attr;
+
+    if (lstrlenW(dir) + lstrlenW(name) + 2 >= MAX_PATH) return FALSE;
+    wsprintfW(out, L"%s\\%s", dir, name);
+    attr = GetFileAttributesW(out);
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL fm_find_exe(const WCHAR *override, WCHAR *out)
+{
+    WCHAR self[MAX_PATH], dir[MAX_PATH], expanded[MAX_PATH];
+    WCHAR *slash;
+
+    if (override[0])
+    {
+        DWORD attr = GetFileAttributesW(override);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            lstrcpynW(out, override, MAX_PATH);
+            return TRUE;
+        }
+    }
+
+    /* next to this explorer.exe (where setup_explorer.exe puts it) */
+    if (GetModuleFileNameW(NULL, self, ARRAY_SIZE(self)) && (slash = wcsrchr(self, '\\')))
+    {
+        *slash = 0;
+        if (fm_try_file(self, L"winshellfm.exe", out)) return TRUE;
+    }
+    if (GetSystemDirectoryW(dir, ARRAY_SIZE(dir)) && fm_try_file(dir, L"winshellfm.exe", out)) return TRUE;
+    if (GetWindowsDirectoryW(dir, ARRAY_SIZE(dir)) && fm_try_file(dir, L"winshellfm.exe", out)) return TRUE;
+
+    /* where the stand-alone Files installer puts it */
+    if (ExpandEnvironmentStringsW(L"%ProgramFiles%\\Files (Winlator Wine)", expanded, ARRAY_SIZE(expanded)) &&
+        fm_try_file(expanded, L"WinShellFM.exe", out))
+        return TRUE;
+    return FALSE;
+}
+
+/* appends "path" to cmd as one command-line argument (trailing backslashes doubled so they
+ * cannot swallow the closing quote) */
+static void fm_append_quoted(WCHAR *cmd, size_t cap, const WCHAR *path)
+{
+    size_t n = lstrlenW(cmd), len = lstrlenW(path), trailing = 0;
+
+    while (trailing < len && path[len - 1 - trailing] == '\\') trailing++;
+    if (n + len + trailing + 3 >= cap) return;
+    cmd[n++] = '"';
+    memcpy(cmd + n, path, len * sizeof(WCHAR));
+    n += len;
+    while (trailing--) cmd[n++] = '\\';
+    cmd[n++] = '"';
+    cmd[n] = 0;
+}
+
+static BOOL launch_file_manager(const parameters_struct *params)
+{
+    WCHAR override[MAX_PATH], exe[MAX_PATH], cmd[2 * MAX_PATH + 64];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+
+    if (fm_builtin_forced(override, ARRAY_SIZE(override))) return FALSE;
+    if (!fm_find_exe(override, exe)) return FALSE;
+
+    cmd[0] = 0;
+    fm_append_quoted(cmd, ARRAY_SIZE(cmd), exe);
+    if (params->selection[0] && params->selection[0] != ':')
+    {
+        lstrcatW(cmd, L" --select ");
+        fm_append_quoted(cmd, ARRAY_SIZE(cmd), params->selection);
+    }
+    else if (params->root[0] == ':')
+    {
+        /* shell-namespace folders other than "My Computer" are not understood by Files */
+        if (!wcsstr(params->root, L"20D04FE0")) return FALSE;
+        lstrcatW(cmd, L" --open ::pc");
+    }
+    else if (params->root[0])
+    {
+        lstrcatW(cmd, L" --open ");
+        fm_append_quoted(cmd, ARRAY_SIZE(cmd), params->root);
+    }
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return FALSE;
+
+    /* Files either keeps running (its window is up) or hands the path to a copy that is
+     * already open and exits with 0. Any other quick exit means it failed: use the built-in window. */
+    if (WaitForSingleObject(pi.hProcess, 2500) == WAIT_OBJECT_0)
+    {
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return code == 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return TRUE;
+}
+
 int WINAPI wWinMain(HINSTANCE hinstance,
                     HINSTANCE previnstance,
                     LPWSTR cmdline,
@@ -1167,6 +1306,8 @@ int WINAPI wWinMain(HINSTANCE hinstance,
     if(parameters.root[0] && !PathIsDirectoryW(parameters.root))
         if(ShellExecuteW(NULL,NULL,parameters.root,NULL,NULL,SW_SHOWDEFAULT) > (HINSTANCE)32)
             ExitProcess(EXIT_SUCCESS);
+    if(launch_file_manager(&parameters))
+        ExitProcess(EXIT_SUCCESS);
     init_info.dwSize = sizeof(INITCOMMONCONTROLSEX);
     init_info.dwICC = ICC_USEREX_CLASSES | ICC_BAR_CLASSES | ICC_COOL_CLASSES;
     if(!InitCommonControlsEx(&init_info))

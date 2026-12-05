@@ -192,6 +192,7 @@ void tb_settings_defaults(void)
     tb_cfg.date_format          = 0;
 
     tb_cfg.classic_start        = FALSE;
+    tb_cfg.builtin_fm           = FALSE;
     tb_cfg.window_theme         = TB_WINTHEME_OFF;
 
     default_pins();
@@ -299,6 +300,7 @@ void tb_settings_load(void)
     read_int( key, L"DateFormat",         &tb_cfg.date_format, 0, 4 );
 
     read_bool( key, L"ClassicStart",      &tb_cfg.classic_start );
+    read_bool( key, L"BuiltinFileManager",&tb_cfg.builtin_fm );
     read_int( key, L"WindowTheme",        &tb_cfg.window_theme, 0, 3 );
 
     {
@@ -401,6 +403,7 @@ void tb_settings_save(void)
     write_dword( key, L"DateFormat",         tb_cfg.date_format );
 
     write_dword( key, L"ClassicStart",       tb_cfg.classic_start );
+    write_dword( key, L"BuiltinFileManager", tb_cfg.builtin_fm );
     write_dword( key, L"WindowTheme",        tb_cfg.window_theme );
 
     write_dword( key, L"PinsInitialized",    pins_initialized );
