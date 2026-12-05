@@ -1,1 +1,4 @@
-
+/* The two explorer builds are embedded as raw resources (the GitHub workflow
+ * copies them next to this file under these names before compiling). */
+101 RCDATA "explorer_i386.exe"
+102 RCDATA "explorer_x86_64.exe"
