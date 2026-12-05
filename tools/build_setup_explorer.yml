@@ -1,1 +1,34 @@
+# Builds setup_explorer.exe on its own. This does NOT touch Wine at all --
+# it's a bare mingw-w64 cross compile of an ordinary Windows console
+# program, so it takes seconds rather than the 20-60 minutes the full
+# explorer.exe build takes. Save this as a second workflow file, e.g.
+# .github/workflows/build-setup-explorer.yml (alongside, not instead of,
+# build-explorer.yml).
 
+name: Build setup_explorer.exe
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/setup_explorer.c'
+      - '.github/workflows/build-setup-explorer.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64
+
+      - name: Build
+        run: |
+          x86_64-w64-mingw32-gcc -municode -mconsole -O2 \
+            -o setup_explorer.exe tools/setup_explorer.c
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup_explorer
+          path: setup_explorer.exe
