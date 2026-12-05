@@ -320,6 +320,11 @@ static struct menu_item* add_shell_item(struct menu_item* parent, LPITEMIDLIST p
     SFGAOF flags;
 
     item = calloc( 1, sizeof(struct menu_item) );
+    if (!item)
+    {
+        ILFree( pidl );   /* we own pidl even on failure */
+        return NULL;
+    }
 
     if (parent->pidl == NULL)
     {

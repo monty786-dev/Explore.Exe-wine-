@@ -1199,6 +1199,8 @@ static void set_shell_window( HWND hwnd )
 }
 
 /* main desktop management function */
+int winshell_start(void);            /* winshell_glue.c */
+
 void manage_desktop( WCHAR *arg )
 {
     HDESK desktop = 0;
@@ -1299,10 +1301,12 @@ void manage_desktop( WCHAR *arg )
         SystemParametersInfoW( SPI_SETDESKWALLPAPER, 0, NULL, FALSE );
         ClipCursor( NULL );
         initialize_display_settings( width, height );
-        initialize_appbar();
-
-        initialize_systray( using_root, enable_shell, show_systray, no_tray_items );
-        if (!using_root && enable_launchers) initialize_launchers( hwnd );
+        if (!winshell_start())          /* WinShell replaces the stock bar, tray and launchers */
+        {
+            initialize_appbar();
+            initialize_systray( using_root, enable_shell, show_systray, no_tray_items );
+            if (!using_root && enable_launchers) initialize_launchers( hwnd );
+        }
 
         if ((shell32 = LoadLibraryW( L"shell32.dll" )) &&
             (pShellDDEInit = (void *)GetProcAddress( shell32, (LPCSTR)188)))
@@ -1338,7 +1342,7 @@ void manage_desktop( WCHAR *arg )
     if (hwnd)
     {
         TRACE( "desktop message loop starting on hwnd %p\n", hwnd );
-        while (GetMessageW( &msg, 0, 0, 0 )) DispatchMessageW( &msg );
+        while (GetMessageW( &msg, 0, 0, 0 )) { TranslateMessage( &msg ); DispatchMessageW( &msg ); }
         TRACE( "desktop message loop exiting for hwnd %p\n", hwnd );
     }
 

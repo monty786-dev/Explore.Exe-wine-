@@ -53,5 +53,8 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 #include "wine/wine_common_ver.rc"
 
+/* WinShell icon, looked up by MAKEINTRESOURCE(100) in winshell code */
+100 ICON "winshell.ico"
+
 /* @makedep: explorer.manifest */
 1 RT_MANIFEST explorer.manifest

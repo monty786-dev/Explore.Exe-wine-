@@ -340,6 +340,7 @@ static IExplorerBrowserEventsVtbl vt_IExplorerBrowserEvents =
 static IExplorerBrowserEvents *make_explorer_events(explorer_info *info)
 {
     IExplorerBrowserEventsImpl *ret = malloc( sizeof(IExplorerBrowserEventsImpl) );
+    if (!ret) return NULL;
     ret->IExplorerBrowserEvents_iface.lpVtbl = &vt_IExplorerBrowserEvents;
     ret->info = info;
     ret->ref = 1;
@@ -725,7 +726,7 @@ static void make_explorer_window(parameters_struct *params)
     accel_target = info->main_window;
 
     events = make_explorer_events(info);
-    IExplorerBrowser_Advise(info->browser,events,&info->advise_cookie);
+    if (events) IExplorerBrowser_Advise(info->browser,events,&info->advise_cookie);
 
     folder = get_starting_shell_folder(path);
     IExplorerBrowser_BrowseToObject(info->browser, (IUnknown *)folder, SBSP_ABSOLUTE);
