@@ -43,6 +43,9 @@ struct tb_settings tb_cfg;
 static BOOL pins_initialized;
 static BOOL tiles_initialized;
 
+/* set when the previous explorer start never reached "everything is up" */
+BOOL tb_safe_mode;
+
 /* ------------------------------------------------------------------ */
 /* helpers                                                              */
 /* ------------------------------------------------------------------ */
@@ -218,10 +221,30 @@ static int read_string_list( HKEY key, WCHAR (*out)[MAX_PATH], int max )
     return count;
 }
 
+/* The risky options (anything that draws through new code paths or changes
+ * system-wide colours) are switched off, so a bad combination can never lock
+ * you in a crash loop. The bar position and the pins are kept. */
+static void apply_safe_mode(void)
+{
+    WARN( "previous explorer start did not finish: using safe settings\n" );
+    tb_safe_mode = TRUE;
+    tb_cfg.glass          = FALSE;
+    tb_cfg.transparency   = 0;
+    tb_cfg.window_theme   = TB_WINTHEME_OFF;
+    tb_cfg.classic_start  = TRUE;
+    tb_cfg.start_image[0] = 0;
+    tb_cfg.autohide       = FALSE;
+    tb_cfg.length_pct     = 100;
+    tb_cfg.thickness      = 40;
+    tb_cfg.edge           = TB_EDGE_BOTTOM;
+    tb_settings_save();
+}
+
 void tb_settings_load(void)
 {
     HKEY key;
     DWORD size, type;
+    BOOL crashed = FALSE;
 
     tb_settings_defaults();
     pins_initialized = tiles_initialized = FALSE;
@@ -282,6 +305,7 @@ void tb_settings_load(void)
         DWORD v;
         if (read_dword( key, L"PinsInitialized", &v ) && v) pins_initialized = TRUE;
         if (read_dword( key, L"TilesInitialized", &v ) && v) tiles_initialized = TRUE;
+        if (read_dword( key, L"Booting", &v ) && v) crashed = TRUE;
     }
     RegCloseKey( key );
 
@@ -316,6 +340,8 @@ void tb_settings_load(void)
         }
         free( tmp );
     }
+
+    if (crashed) apply_safe_mode();
 }
 
 /* ------------------------------------------------------------------ */
@@ -429,6 +455,20 @@ void tb_tiles_save(void)
     free( value );
     tb_settings_save();
 }
+
+/* "Booting" stays 1 in the registry until the taskbar has been up for a few
+ * seconds; if explorer dies before that, the next start uses safe settings. */
+static void set_boot_flag( DWORD value )
+{
+    HKEY key;
+
+    if (RegCreateKeyExW( HKEY_CURRENT_USER, KEY_TASKBAR, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL )) return;
+    write_dword( key, L"Booting", value );
+    RegCloseKey( key );
+}
+
+void tb_boot_begin(void) { set_boot_flag( 1 ); }
+void tb_boot_ok(void)    { set_boot_flag( 0 ); }
 
 void tb_settings_reset(void)
 {

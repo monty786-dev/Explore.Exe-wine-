@@ -39,13 +39,13 @@ WINE_DEFAULT_DEBUG_CHANNEL(explorer);
 
 #define EXPLORER_INFO_INDEX 0
 
-#define NAV_TOOLBAR_HEIGHT 30
+#define NAV_TOOLBAR_HEIGHT 34
 #define PATHBOX_HEIGHT 24
 static int nav_toolbar_height;
 static int pathbox_height;
 
-#define DEFAULT_WIDTH 640
-#define DEFAULT_HEIGHT 480
+#define DEFAULT_WIDTH 900
+#define DEFAULT_HEIGHT 560
 static int default_width;
 static int default_height;
 
@@ -69,12 +69,24 @@ typedef struct
 
     IShellWindows *sw;
     LONG sw_cookie;
+
+    /* Windows 10 style additions (all optional: NULL / 0 when creation failed) */
+    HWND status;
+    int status_height;
+    WCHAR last_status[96];
 } explorer_info;
 
 enum
 {
-    BACK_BUTTON,FORWARD_BUTTON,UP_BUTTON
+    BACK_BUTTON,FORWARD_BUTTON,UP_BUTTON,
+    REFRESH_BUTTON,NEWFOLDER_BUTTON,VIEWS_BUTTON,
+    /* keyboard accelerators (never 0, so they can't be confused with a button) */
+    ACCEL_BACK = 200,ACCEL_FORWARD,ACCEL_UP,ACCEL_REFRESH,ACCEL_NEWFOLDER,
+    VIEW_MENU_BASE = 300
 };
+
+#define STATUS_TIMER_ID 1
+#define STATUS_TIMER_MS 350
 
 static void variant_from_pidl(VARIANT *var, const ITEMIDLIST *pidl)
 {
@@ -364,6 +376,136 @@ static IShellFolder *get_starting_shell_folder(WCHAR *path)
     return folder;
 }
 
+/* ---- helpers for the Windows 10 style command row / status bar ---- */
+
+static IShellView *get_current_view(explorer_info *info)
+{
+    IShellView *sv = NULL;
+
+    if (FAILED(IExplorerBrowser_GetCurrentView(info->browser, &IID_IShellView, (void **)&sv))) return NULL;
+    return sv;
+}
+
+static HWND find_listview(explorer_info *info)
+{
+    IShellView *sv = get_current_view(info);
+    HWND view = NULL, list = NULL;
+
+    if (!sv) return NULL;
+    if (SUCCEEDED(IShellView_GetWindow(sv, &view)) && view)
+        list = FindWindowExW(view, NULL, L"SysListView32", NULL);
+    IShellView_Release(sv);
+    return list;
+}
+
+static void update_status(explorer_info *info)
+{
+    WCHAR text[96];
+    HWND list;
+    int total, sel;
+
+    if (!info->status) return;
+    text[0] = 0;
+    if ((list = find_listview(info)))
+    {
+        total = (int)SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
+        sel = (int)SendMessageW(list, LVM_GETSELECTEDCOUNT, 0, 0);
+        if (sel > 0)
+            wsprintfW(text, L"%d item%s     %d item%s selected", total, total == 1 ? L"" : L"s",
+                      sel, sel == 1 ? L"" : L"s");
+        else
+            wsprintfW(text, L"%d item%s", total, total == 1 ? L"" : L"s");
+    }
+    if (lstrcmpW(text, info->last_status))
+    {
+        lstrcpyW(info->last_status, text);
+        SendMessageW(info->status, SB_SETTEXTW, 0, (LPARAM)text);
+    }
+}
+
+static void refresh_view(explorer_info *info)
+{
+    IShellView *sv = get_current_view(info);
+
+    if (!sv) return;
+    IShellView_Refresh(sv);
+    IShellView_Release(sv);
+}
+
+static void set_view_mode(explorer_info *info, UINT mode)
+{
+    IShellView *sv = get_current_view(info);
+    IFolderView *fv = NULL;
+
+    if (!sv) return;
+    if (SUCCEEDED(IShellView_QueryInterface(sv, &IID_IFolderView, (void **)&fv)) && fv)
+    {
+        IFolderView_SetCurrentViewMode(fv, mode);
+        IFolderView_Release(fv);
+    }
+    IShellView_Release(sv);
+}
+
+static void new_folder(explorer_info *info)
+{
+    WCHAR dir[MAX_PATH], path[MAX_PATH];
+    ITEMIDLIST *pidl;
+    IShellView *sv;
+    int n;
+
+    /* only real file-system folders can hold a new folder */
+    if (!info->pidl || !SHGetPathFromIDListW(info->pidl, dir)) return;
+
+    for (n = 1; n < 100; n++)
+    {
+        if (n == 1) wsprintfW(path, L"%s\\New folder", dir);
+        else wsprintfW(path, L"%s\\New folder (%d)", dir, n);
+        if (CreateDirectoryW(path, NULL)) break;
+        if (GetLastError() != ERROR_ALREADY_EXISTS) return;
+    }
+    if (n >= 100) return;
+
+    refresh_view(info);
+    if ((pidl = ILCreateFromPathW(path)))
+    {
+        if ((sv = get_current_view(info)))
+        {
+            IShellView_SelectItem(sv, ILFindLastID(pidl), SVSI_EDIT | SVSI_SELECT | SVSI_ENSUREVISIBLE |
+                                  SVSI_FOCUSED | SVSI_DESELECTOTHERS);
+            IShellView_Release(sv);
+        }
+        ILFree(pidl);
+    }
+}
+
+static void show_view_menu(explorer_info *info, int x, int y)
+{
+    HMENU menu = CreatePopupMenu();
+    int cmd;
+
+    AppendMenuW(menu, MF_STRING, VIEW_MENU_BASE + FVM_ICON,      L"Large icons");
+    AppendMenuW(menu, MF_STRING, VIEW_MENU_BASE + FVM_SMALLICON, L"Small icons");
+    AppendMenuW(menu, MF_STRING, VIEW_MENU_BASE + FVM_LIST,      L"List");
+    AppendMenuW(menu, MF_STRING, VIEW_MENU_BASE + FVM_DETAILS,   L"Details");
+    cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, x, y, 0, info->main_window, NULL);
+    DestroyMenu(menu);
+    if (cmd > VIEW_MENU_BASE) set_view_mode(info, cmd - VIEW_MENU_BASE);
+}
+
+static void set_window_icons(HWND hwnd)
+{
+    SHFILEINFOW sfi;
+
+    memset(&sfi, 0, sizeof(sfi));
+    if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
+                       SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES))
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)sfi.hIcon);
+    memset(&sfi, 0, sizeof(sfi));
+    if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
+                       SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES))
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)sfi.hIcon);
+}
+
 static void make_explorer_window(parameters_struct *params)
 {
     RECT rect;
@@ -375,7 +517,11 @@ static void make_explorer_window(parameters_struct *params)
     WCHAR explorer_title[100];
     WCHAR pathbox_label[50];
     TBADDBITMAP bitmap_info;
-    TBBUTTON nav_buttons[3];
+    TBBUTTON nav_buttons[8];
+    HACCEL accel;
+    HWND accel_target;
+    HFONT ui_font;
+    ACCEL accel_keys[5];
     int hist_offset,view_offset;
     REBARBANDINFOW band_info;
     VARIANT var, empty_var;
@@ -438,6 +584,9 @@ static void make_explorer_window(parameters_struct *params)
     pathbox_height = MulDiv(PATHBOX_HEIGHT, dpiy, USER_DEFAULT_SCREEN_DPI);
     default_width = MulDiv(DEFAULT_WIDTH, dpix, USER_DEFAULT_SCREEN_DPI);
     default_height = MulDiv(DEFAULT_HEIGHT, dpiy, USER_DEFAULT_SCREEN_DPI);
+    if (default_width > GetSystemMetrics(SM_CXSCREEN) * 9 / 10) default_width = GetSystemMetrics(SM_CXSCREEN) * 9 / 10;
+    if (default_height > GetSystemMetrics(SM_CYSCREEN) * 85 / 100) default_height = GetSystemMetrics(SM_CYSCREEN) * 85 / 100;
+    ui_font = ui_create_font(MulDiv(13, dpiy, USER_DEFAULT_SCREEN_DPI), FW_NORMAL);
 
     info = calloc( 1, sizeof(explorer_info) );
     if(!info)
@@ -482,9 +631,11 @@ static void make_explorer_window(parameters_struct *params)
                             WS_CHILD|WS_VISIBLE|RBS_VARHEIGHT|CCS_TOP|CCS_NODIVIDER,
                             0,0,0,0,info->main_window,NULL,explorer_hInstance,NULL);
     nav_toolbar
-        = CreateWindowExW(TBSTYLE_EX_MIXEDBUTTONS,TOOLBARCLASSNAMEW,NULL,
-                          WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT,0,0,0,0,rebar,NULL,
+        = CreateWindowExW(0,TOOLBARCLASSNAMEW,NULL,
+                          WS_CHILD|WS_VISIBLE|TBSTYLE_FLAT|TBSTYLE_LIST,0,0,0,0,rebar,NULL,
                           explorer_hInstance,NULL);
+    SendMessageW(nav_toolbar,TB_SETEXTENDEDSTYLE,0,TBSTYLE_EX_MIXEDBUTTONS|TBSTYLE_EX_DRAWDDARROWS);
+    if (ui_font) SendMessageW(nav_toolbar,WM_SETFONT,(WPARAM)ui_font,TRUE);
 
     bitmap_info.hInst = HINST_COMMCTRL;
     bitmap_info.nID = IDB_HIST_LARGE_COLOR;
@@ -495,22 +646,44 @@ static void make_explorer_window(parameters_struct *params)
     nav_buttons[0].iBitmap=hist_offset+HIST_BACK;
     nav_buttons[0].idCommand=BACK_BUTTON;
     nav_buttons[0].fsState=TBSTATE_ENABLED;
-    nav_buttons[0].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE;
+    nav_buttons[0].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE|BTNS_SHOWTEXT;
+    nav_buttons[0].iString=(INT_PTR)L"Back";
     nav_buttons[1].iBitmap=hist_offset+HIST_FORWARD;
     nav_buttons[1].idCommand=FORWARD_BUTTON;
     nav_buttons[1].fsState=TBSTATE_ENABLED;
-    nav_buttons[1].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE;
+    nav_buttons[1].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE|BTNS_SHOWTEXT;
+    nav_buttons[1].iString=(INT_PTR)L"Forward";
     nav_buttons[2].iBitmap=view_offset+VIEW_PARENTFOLDER;
     nav_buttons[2].idCommand=UP_BUTTON;
     nav_buttons[2].fsState=TBSTATE_ENABLED;
-    nav_buttons[2].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE;
+    nav_buttons[2].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE|BTNS_SHOWTEXT;
+    nav_buttons[2].iString=(INT_PTR)L"Up";
+    nav_buttons[3].iBitmap=8;
+    nav_buttons[3].fsStyle=BTNS_SEP;
+    nav_buttons[4].iBitmap=I_IMAGENONE;
+    nav_buttons[4].idCommand=REFRESH_BUTTON;
+    nav_buttons[4].fsState=TBSTATE_ENABLED;
+    nav_buttons[4].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE|BTNS_SHOWTEXT;
+    nav_buttons[4].iString=(INT_PTR)L"Refresh";
+    nav_buttons[5].iBitmap=view_offset+VIEW_NEWFOLDER;
+    nav_buttons[5].idCommand=NEWFOLDER_BUTTON;
+    nav_buttons[5].fsState=TBSTATE_ENABLED;
+    nav_buttons[5].fsStyle=BTNS_BUTTON|BTNS_AUTOSIZE|BTNS_SHOWTEXT;
+    nav_buttons[5].iString=(INT_PTR)L"New folder";
+    nav_buttons[6].iBitmap=8;
+    nav_buttons[6].fsStyle=BTNS_SEP;
+    nav_buttons[7].iBitmap=view_offset+VIEW_LARGEICONS;
+    nav_buttons[7].idCommand=VIEWS_BUTTON;
+    nav_buttons[7].fsState=TBSTATE_ENABLED;
+    nav_buttons[7].fsStyle=BTNS_WHOLEDROPDOWN|BTNS_AUTOSIZE|BTNS_SHOWTEXT;
+    nav_buttons[7].iString=(INT_PTR)L"View";
     SendMessageW(nav_toolbar,TB_BUTTONSTRUCTSIZE,sizeof(TBBUTTON),0);
     SendMessageW(nav_toolbar,TB_ADDBUTTONSW,ARRAY_SIZE( nav_buttons ),(LPARAM)nav_buttons);
 
     band_info.cbSize = sizeof(band_info);
     band_info.fMask = RBBIM_STYLE|RBBIM_CHILD|RBBIM_CHILDSIZE|RBBIM_SIZE;
     band_info.hwndChild = nav_toolbar;
-    band_info.fStyle=RBBS_GRIPPERALWAYS|RBBS_CHILDEDGE;
+    band_info.fStyle=RBBS_NOGRIPPER;
     band_info.cyChild=nav_toolbar_height;
     band_info.cx=0;
     band_info.cyMinChild=nav_toolbar_height;
@@ -520,6 +693,7 @@ static void make_explorer_window(parameters_struct *params)
                                    WS_CHILD | WS_VISIBLE | CBS_DROPDOWN,
                                    0,0,default_width,pathbox_height,rebar,NULL,
                                    explorer_hInstance,NULL);
+    if (ui_font) SendMessageW(info->path_box,WM_SETFONT,(WPARAM)ui_font,TRUE);
     GetWindowRect(info->path_box, &rect);
     band_info.cyChild = rect.bottom - rect.top;
     band_info.cx=0;
@@ -530,6 +704,26 @@ static void make_explorer_window(parameters_struct *params)
     band_info.fStyle|=RBBS_BREAK;
     band_info.hwndChild=info->path_box;
     SendMessageW(rebar,RB_INSERTBANDW,-1,(LPARAM)&band_info);
+
+    info->status = CreateWindowExW(0,STATUSCLASSNAMEW,NULL,WS_CHILD|WS_VISIBLE|SBARS_SIZEGRIP|CCS_BOTTOM,
+                                   0,0,0,0,info->main_window,NULL,explorer_hInstance,NULL);
+    if (info->status)
+    {
+        if (ui_font) SendMessageW(info->status,WM_SETFONT,(WPARAM)ui_font,TRUE);
+        GetWindowRect(info->status,&rect);
+        info->status_height = rect.bottom - rect.top;
+        SetTimer(info->main_window,STATUS_TIMER_ID,STATUS_TIMER_MS,NULL);
+    }
+    set_window_icons(info->main_window);
+
+    accel_keys[0].fVirt = FVIRTKEY|FALT;             accel_keys[0].key = VK_LEFT;  accel_keys[0].cmd = ACCEL_BACK;
+    accel_keys[1].fVirt = FVIRTKEY|FALT;             accel_keys[1].key = VK_RIGHT; accel_keys[1].cmd = ACCEL_FORWARD;
+    accel_keys[2].fVirt = FVIRTKEY|FALT;             accel_keys[2].key = VK_UP;    accel_keys[2].cmd = ACCEL_UP;
+    accel_keys[3].fVirt = FVIRTKEY;                  accel_keys[3].key = VK_F5;    accel_keys[3].cmd = ACCEL_REFRESH;
+    accel_keys[4].fVirt = FVIRTKEY|FCONTROL|FSHIFT;  accel_keys[4].key = 'N';      accel_keys[4].cmd = ACCEL_NEWFOLDER;
+    accel = CreateAcceleratorTableW(accel_keys,ARRAY_SIZE(accel_keys));
+    accel_target = info->main_window;
+
     events = make_explorer_events(info);
     IExplorerBrowser_Advise(info->browser,events,&info->advise_cookie);
 
@@ -544,6 +738,7 @@ static void make_explorer_window(parameters_struct *params)
 
     while (GetMessageW(&msg, NULL, 0, 0))
     {
+        if (accel && accel_target && TranslateAcceleratorW(accel_target, accel, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -551,11 +746,19 @@ static void make_explorer_window(parameters_struct *params)
 
 static void update_window_size(explorer_info *info, int height, int width)
 {
-    RECT new_rect;
+    RECT new_rect, status_rect;
+
+    if (!info) return;
+    if (info->status)
+    {
+        SendMessageW(info->status, WM_SIZE, 0, 0);       /* the status bar docks itself to the bottom */
+        if (GetWindowRect(info->status, &status_rect))
+            info->status_height = status_rect.bottom - status_rect.top;
+    }
     new_rect.left = 0;
     new_rect.top = info->rebar_height;
     new_rect.right = width;
-    new_rect.bottom = height;
+    new_rect.bottom = max(height - info->status_height, new_rect.top);
     IExplorerBrowser_SetRect(info->browser,NULL,new_rect);
 }
 
@@ -605,13 +808,13 @@ static LRESULT explorer_on_end_edit(explorer_info *info,NMCBEENDEDITW *edit_info
 static LRESULT update_rebar_size(explorer_info* info,NMRBAUTOSIZE *size_info)
 {
     RECT new_rect;
-    RECT window_rect;
+    RECT client_rect;
     info->rebar_height = size_info->rcTarget.bottom-size_info->rcTarget.top;
-    GetWindowRect(info->main_window,&window_rect);
+    GetClientRect(info->main_window,&client_rect);
     new_rect.left = 0;
     new_rect.top = info->rebar_height;
-    new_rect.right = window_rect.right-window_rect.left;
-    new_rect.bottom = window_rect.bottom-window_rect.top;
+    new_rect.right = client_rect.right;
+    new_rect.bottom = max(client_rect.bottom - info->status_height, new_rect.top);
     IExplorerBrowser_SetRect(info->browser,NULL,new_rect);
     return 0;
 }
@@ -650,6 +853,23 @@ static LRESULT explorer_on_notify(explorer_info* info,NMHDR* notification)
             if(entry->ceItem.lParam)
                 ILFree((LPITEMIDLIST)entry->ceItem.lParam);
             break;
+        }
+    case TBN_DROPDOWN:
+        {
+            NMTOOLBARW *tb = (NMTOOLBARW*)notification;
+
+            if (tb->iItem == VIEWS_BUTTON)
+            {
+                RECT button_rect;
+                POINT pt;
+
+                SendMessageW(tb->hdr.hwndFrom,TB_GETRECT,VIEWS_BUTTON,(LPARAM)&button_rect);
+                pt.x = button_rect.left;
+                pt.y = button_rect.bottom;
+                ClientToScreen(tb->hdr.hwndFrom,&pt);
+                show_view_menu(info,pt.x,pt.y);
+            }
+            return TBDDRET_DEFAULT;
         }
     case RBN_AUTOSIZE:
         return update_rebar_size(info,(NMRBAUTOSIZE*)notification);
@@ -708,6 +928,7 @@ static LRESULT CALLBACK explorer_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, L
     switch(uMsg)
     {
     case WM_DESTROY:
+        KillTimer(hwnd,STATUS_TIMER_ID);
         if(info->sw)
         {
             IShellWindows_Revoke(info->sw, info->sw_cookie);
@@ -728,21 +949,35 @@ static LRESULT CALLBACK explorer_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, L
     case WM_NOTIFY:
         return explorer_on_notify(info,(NMHDR*)lParam);
     case WM_COMMAND:
-        if(HIWORD(wParam)==BN_CLICKED)
+        if(info && (HIWORD(wParam)==BN_CLICKED || (HIWORD(wParam)==1 && !lParam)))
         {
             switch(LOWORD(wParam))
             {
             case BACK_BUTTON:
+            case ACCEL_BACK:
                 IExplorerBrowser_BrowseToObject(browser,NULL,SBSP_NAVIGATEBACK);
                 break;
             case FORWARD_BUTTON:
+            case ACCEL_FORWARD:
                 IExplorerBrowser_BrowseToObject(browser,NULL,SBSP_NAVIGATEFORWARD);
                 break;
             case UP_BUTTON:
+            case ACCEL_UP:
                 IExplorerBrowser_BrowseToObject(browser,NULL,SBSP_PARENT);
+                break;
+            case REFRESH_BUTTON:
+            case ACCEL_REFRESH:
+                refresh_view(info);
+                break;
+            case NEWFOLDER_BUTTON:
+            case ACCEL_NEWFOLDER:
+                new_folder(info);
                 break;
             }
         }
+        break;
+    case WM_TIMER:
+        if(info && wParam==STATUS_TIMER_ID) update_status(info);
         break;
     case WM_APPCOMMAND:
         switch(GET_APPCOMMAND_LPARAM(lParam))
@@ -777,7 +1012,7 @@ static void register_explorer_window_class(void)
     window_class.hInstance = explorer_hInstance;
     window_class.hIcon = NULL;
     window_class.hCursor = NULL;
-    window_class.hbrBackground = (HBRUSH)COLOR_BACKGROUND;
+    window_class.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     window_class.lpszMenuName = NULL;
     window_class.lpszClassName = L"ExplorerWClass";
     window_class.hIconSm = NULL;

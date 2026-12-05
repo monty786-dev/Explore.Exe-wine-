@@ -133,6 +133,9 @@ extern COLORREF tb_base_color(void);        /* effective taskbar colour */
 extern COLORREF tb_text_color(void);        /* readable text colour on tb_base_color() */
 extern BOOL tb_is_horizontal(void);
 extern void apply_window_theme(void);
+extern BOOL tb_safe_mode;                   /* last start did not finish: safe settings in use */
+extern void tb_boot_begin(void);            /* mark "starting" */
+extern void tb_boot_ok(void);               /* mark "started fine" */
 
 /* ------------------------------------------------------------------ */
 /* uiutil.c : drawing helpers shared by taskbar / start panel / dialogs */

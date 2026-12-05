@@ -47,6 +47,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(explorer);
 
 #define TIMER_POLL        20
 #define TIMER_SYNC        21
+#define TIMER_BOOT        22
+#define BOOT_OK_MS        6000
 #define POLL_MS           100
 #define SYNC_MS           500
 #define DRAG_THRESHOLD    5
@@ -1935,6 +1937,7 @@ BOOL taskbar_handle_message( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT 
         return TRUE;
 
     case WM_TIMER:
+        if (wp == TIMER_BOOT) { KillTimer( hwnd, TIMER_BOOT ); tb_boot_ok(); return TRUE; }
         if (wp == TIMER_SYNC) { taskbar_sync(); return TRUE; }
         if (wp == TIMER_POLL) { poll_autohide(); return TRUE; }
         return FALSE;
@@ -2049,8 +2052,10 @@ void taskbar_init( HWND hwnd )
     reveal_wnd = CreateWindowExW( WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                                   L"WineTaskbarRevealBar", NULL, WS_POPUP, 0, 0, 1, 1, NULL, NULL, inst, NULL );
 
+    tb_boot_begin();
     apply_window_theme();
     SetTimer( hwnd, TIMER_SYNC, SYNC_MS, NULL );
+    SetTimer( hwnd, TIMER_BOOT, BOOT_OK_MS, NULL );
 }
 
 void taskbar_show(void)
